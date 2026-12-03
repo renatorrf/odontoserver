@@ -14,6 +14,16 @@ const validEvent = {
   }],
 };
 
+test('agenda exige justificativa de cortesia', () => {
+  const payload = { ...validEvent, pacienteId: '33333333-3333-4333-8333-333333333333' };
+  assert.equal(scheduleEventSchema.safeParse({
+    ...payload, procedimentos: [{ ...validEvent.procedimentos[0], cortesia: true }],
+  }).success, false);
+  assert.equal(scheduleEventSchema.safeParse({
+    ...payload, procedimentos: [{ ...validEvent.procedimentos[0], cortesia: true, cortesiaJustificativa: 'Retorno sem custo' }],
+  }).success, true);
+});
+
 test('accepts a consultation with patient pre-registration', () => {
   const result = scheduleEventSchema.safeParse({
     ...validEvent,

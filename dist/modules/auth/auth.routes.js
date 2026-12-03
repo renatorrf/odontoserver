@@ -6,6 +6,10 @@ const async_handler_1 = require("../../utils/async-handler");
 const auth_schemas_1 = require("./auth.schemas");
 const auth_service_1 = require("./auth.service");
 const router = (0, express_1.Router)();
+router.post('/profissional/login', (0, async_handler_1.asyncHandler)(async (req, res) => {
+    const result = await (0, auth_service_1.loginProfessional)(auth_schemas_1.loginSchema.parse(req.body));
+    res.json({ success: true, ...result });
+}));
 router.post('/bootstrap-gestor', (0, async_handler_1.asyncHandler)(async (req, res) => {
     const payload = auth_schemas_1.bootstrapGestorSchema.parse(req.body);
     const result = await (0, auth_service_1.bootstrapGestor)(payload);

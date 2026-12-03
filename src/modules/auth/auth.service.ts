@@ -101,10 +101,10 @@ async function saveSession(client: PoolClient, auth: AuthContext, jwtId: string,
   );
 }
 
-function signSession(row: MembershipRow): { token: string; jwtId: string; expiresAt: Date } {
+function signSession(row: MembershipRow, portal?: 'profissional'): { token: string; jwtId: string; expiresAt: Date } {
   const jwtId = randomUUID();
   const auth = mapMembership(row);
-  const token = jwt.sign(auth, env.jwtSecret, {
+  const token = jwt.sign({ ...auth, portal }, env.jwtSecret, {
     expiresIn: env.jwtExpiresIn as jwt.SignOptions['expiresIn'],
     jwtid: jwtId,
     subject: auth.usuarioId,
@@ -147,9 +147,9 @@ function toAuthenticatedSession(
   };
 }
 
-async function createSession(row: MembershipRow): Promise<AuthenticatedSession> {
+async function createSession(row: MembershipRow, portal?: 'profissional'): Promise<AuthenticatedSession> {
   return transaction(async (client) => {
-    const session = signSession(row);
+    const session = signSession(row, portal);
     const auth = mapMembership(row);
 
     const profiles = await ensureDefaultAccessProfiles(client, auth.empresaId, auth.usuarioId);
@@ -344,6 +344,7 @@ async function resolveLogin(
   memberships: MembershipRow[],
   password: string,
   empresaId?: string,
+  portal?: 'profissional',
 ): Promise<AuthenticatedSession | EmpresaSelection> {
   if (!memberships.length) {
     throw unauthorized('Usuario ou senha invalidos.');
@@ -366,7 +367,7 @@ async function resolveLogin(
     };
   }
 
-  return createSession(memberships[0]);
+  return createSession(memberships[0], portal);
 }
 
 export async function login(input: LoginInput): Promise<AuthenticatedSession | EmpresaSelection> {
@@ -383,6 +384,11 @@ export async function login(input: LoginInput): Promise<AuthenticatedSession | E
 export async function loginPaciente(input: PatientLoginInput): Promise<AuthenticatedSession | EmpresaSelection> {
   const memberships = await getPatientMemberships(input);
   return resolveLogin(memberships, input.password, input.empresaId);
+}
+
+export async function loginProfessional(input: LoginInput): Promise<AuthenticatedSession | EmpresaSelection> {
+  const memberships = await getMembershipsByLogin(input.login, input.empresaId, ['dentista']);
+  return resolveLogin(memberships, input.password, input.empresaId, 'profissional');
 }
 
 export async function changePassword(auth: AuthContext, input: ChangePasswordInput): Promise<void> {

@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const zod_1 = require("zod");
 const async_handler_1 = require("../../utils/async-handler");
+const portal_service_1 = require("../professional-portal/portal.service");
 const client_service_1 = require("./client.service");
 const router = (0, express_1.Router)();
 router.get('/me', (0, async_handler_1.asyncHandler)(async (req, res) => {
@@ -32,11 +33,18 @@ const appointmentRescheduleSchema = zod_1.z.object({
 });
 router.patch('/agendamentos/:id/confirmar', (0, async_handler_1.asyncHandler)(async (req, res) => {
     const { id } = appointmentParamsSchema.parse(req.params);
+    const { versaoHorario } = zod_1.z.object({ versaoHorario: zod_1.z.number().int().positive().optional() }).parse(req.body ?? {});
     res.json({
         success: true,
         message: 'Horario confirmado.',
-        appointment: await (0, client_service_1.confirmClientAppointment)(req.auth, id),
+        appointment: await (0, client_service_1.confirmClientAppointment)(req.auth, id, versaoHorario),
     });
+}));
+router.patch('/agendamentos/:id/propostas/:propostaId', (0, async_handler_1.asyncHandler)(async (req, res) => {
+    const { id, propostaId } = appointmentParamsSchema.extend({ propostaId: zod_1.z.string().uuid() }).parse(req.params);
+    const { aceitar } = zod_1.z.object({ aceitar: zod_1.z.boolean() }).parse(req.body);
+    await (0, portal_service_1.respondToProposal)(req.auth, id, propostaId, aceitar);
+    res.json({ success: true, message: aceitar ? 'Novo horario confirmado.' : 'Proposta recusada. O horario original foi mantido.' });
 }));
 router.get('/agendamentos/:id/disponibilidade', (0, async_handler_1.asyncHandler)(async (req, res) => {
     const { id } = appointmentParamsSchema.parse(req.params);

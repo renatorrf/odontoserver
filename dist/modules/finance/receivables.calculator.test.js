@@ -8,6 +8,15 @@ const node_test_1 = __importDefault(require("node:test"));
 const receivables_calculator_1 = require("./receivables.calculator");
 const receivables_schemas_1 = require("./receivables.schemas");
 const commercial_schemas_1 = require("../commercial/commercial.schemas");
+(0, node_test_1.default)('distribui principal e juros em centavos, com ajuste na ultima parcela', () => {
+    strict_1.default.deepEqual((0, receivables_calculator_1.splitBoleto)(100, 3, 2), [
+        { valor: 33.99, juros: 0.66 }, { valor: 33.99, juros: 0.66 }, { valor: 34.02, juros: 0.68 },
+    ]);
+    strict_1.default.deepEqual((0, receivables_calculator_1.splitBoleto)(100, 3, 0), [
+        { valor: 33.33, juros: 0 }, { valor: 33.33, juros: 0 }, { valor: 33.34, juros: 0 },
+    ]);
+    strict_1.default.equal((0, receivables_calculator_1.splitBoleto)(0.02, 3, 0), null);
+});
 (0, node_test_1.default)('liquida pagamento integral', () => strict_1.default.deepEqual((0, receivables_calculator_1.calculateFinancialPosition)({ valor: 150, recebido: 150, desconto: 0, acrescimo: 0 }), { saldo: 0, status: 'pago' }));
 (0, node_test_1.default)('mantem saldo em pagamento parcial', () => strict_1.default.deepEqual((0, receivables_calculator_1.calculateFinancialPosition)({ valor: 150, recebido: 40, desconto: 0, acrescimo: 0 }), { saldo: 110, status: 'parcialmente_pago' }));
 (0, node_test_1.default)('restaura saldo quando recebimento estornado deixa de compor o total', () => strict_1.default.deepEqual((0, receivables_calculator_1.calculateFinancialPosition)({ valor: 150, recebido: 0, desconto: 0, acrescimo: 0 }), { saldo: 150, status: 'pendente' }));

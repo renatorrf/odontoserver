@@ -42,6 +42,7 @@ import { getStrategicDashboard, listStrategicCategoryProcedures } from './strate
 import { listOrthodonticFollowUps } from './orthodontics.service';
 import { paymentReversalParamsSchema, paymentReversalSchema, quoteReceiptParamsSchema, quoteReceiptSchema, receivablesQuerySchema } from './receivables.schemas';
 import { listReceivables, receiveQuote, reversePayment } from './receivables.service';
+import { boletoPlanSchema, generateBoletoPlan } from './boleto.service';
 import {
   cashQuerySchema,
   ofxImportSchema,
@@ -90,6 +91,12 @@ router.post('/conciliacao/movimentos/:id/desfazer', requirePermission('financeir
 
 router.get('/contas-receber', requirePermission('menu.contas_receber'), asyncHandler(async (req, res) => {
   res.json({ success: true, ...(await listReceivables(req.auth!, receivablesQuerySchema.parse(req.query))) });
+}));
+
+router.post('/orcamentos/:id/parcelas-boleto', requirePermission('financeiro.recebimentos.registrar'), asyncHandler(async (req, res) => {
+  const { id } = quoteReceiptParamsSchema.parse(req.params);
+  await generateBoletoPlan(req.auth!, id, boletoPlanSchema.parse(req.body));
+  res.status(201).json({ success: true, message: 'Parcelas de boleto geradas. Nenhum recebimento foi registrado.' });
 }));
 
 router.post('/orcamentos/:id/recebimentos', requirePermission('financeiro.recebimentos.registrar'), asyncHandler(async (req, res) => {

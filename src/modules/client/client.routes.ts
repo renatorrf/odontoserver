@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../../utils/async-handler';
+import { respondToProposal } from '../professional-portal/portal.service';
 import {
   confirmClientAppointment,
   getClientProfile,
@@ -53,11 +54,19 @@ const appointmentRescheduleSchema = z.object({
 
 router.patch('/agendamentos/:id/confirmar', asyncHandler(async (req, res) => {
   const { id } = appointmentParamsSchema.parse(req.params);
+  const { versaoHorario } = z.object({ versaoHorario: z.number().int().positive().optional() }).parse(req.body ?? {});
   res.json({
     success: true,
     message: 'Horario confirmado.',
-    appointment: await confirmClientAppointment(req.auth!, id),
+    appointment: await confirmClientAppointment(req.auth!, id, versaoHorario),
   });
+}));
+
+router.patch('/agendamentos/:id/propostas/:propostaId', asyncHandler(async (req, res) => {
+  const { id, propostaId } = appointmentParamsSchema.extend({ propostaId: z.string().uuid() }).parse(req.params);
+  const { aceitar } = z.object({ aceitar: z.boolean() }).parse(req.body);
+  await respondToProposal(req.auth!,id,propostaId,aceitar);
+  res.json({ success: true, message: aceitar ? 'Novo horario confirmado.' : 'Proposta recusada. O horario original foi mantido.' });
 }));
 
 router.get('/agendamentos/:id/disponibilidade', asyncHandler(async (req, res) => {

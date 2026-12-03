@@ -534,7 +534,19 @@ async function listPatientTimeline(auth, patientId) {
          ) docs on true
         where pr.empresa_id=$1 and pr.paciente_id=$2
      )
-     select * from agenda union all select * from realizados order by data_hora desc`, [auth.empresaId, patientId]);
+     select * from agenda union all select * from realizados
+     union all
+     select a.id::text, a.created_at, 'Retorno encerrado: ' || (a.payload->>'motivo'), p.nome,
+            a.payload->>'status', 'retorno_encerrado', null, 'Justificativa: ' || (a.payload->>'justificativa')
+              || coalesce(' · Responsável: ' || u.nome, ''),
+            null, null, null, null, null, null, '[]'::json, false
+       from odonto.audit_logs a
+       left join odonto.alertas_retorno ar on ar.id=a.entidade_id and ar.empresa_id=a.empresa_id
+       left join odonto.profissionais p on p.id=ar.profissional_id and p.empresa_id=a.empresa_id
+       left join odonto.usuarios u on u.id=a.usuario_id
+      where a.empresa_id=$1 and a.payload->>'pacienteId'=$2::uuid::text
+        and a.entidade='alerta_retorno' and a.acao='retorno_encerrado_sem_agendamento'
+     order by data_hora desc`, [auth.empresaId, patientId]);
     return result.rows.map((row) => ({
         id: row.id,
         dataHora: row.data_hora,

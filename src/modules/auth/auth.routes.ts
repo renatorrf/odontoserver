@@ -16,11 +16,17 @@ import {
   createGestor,
   login,
   loginPaciente,
+  loginProfessional,
   requestPasswordReset,
   resetPassword,
 } from './auth.service';
 
 const router = Router();
+
+router.post('/profissional/login', asyncHandler(async (req, res) => {
+  const result = await loginProfessional(loginSchema.parse(req.body));
+  res.json({ success: true, ...result });
+}));
 
 router.post(
   '/bootstrap-gestor',

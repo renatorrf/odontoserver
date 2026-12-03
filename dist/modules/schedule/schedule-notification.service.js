@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.sendScheduleNotification = sendScheduleNotification;
 const pool_1 = require("../../database/pool");
 const whatsapp_service_1 = require("../../services/whatsapp.service");
+const push_service_1 = require("../portal-push/push.service");
 function normalizeWhatsAppNumber(country, phone) {
     const digits = phone?.replace(/\D/g, '') ?? '';
     if (!digits)
@@ -95,6 +96,7 @@ async function sendScheduleNotification(eventId, kind, createdBy = null) {
           destinatario, status_envio, enviada_em, created_by
         ) values ($1, $2, $3, 'aplicativo', $4, $5, $6, 'portal do paciente', 'enviada', now(), $7)`, [event.empresa_id, event.paciente_id, event.id, kind, content.title, content.message, createdBy]);
             notifications.push({ canal: 'aplicativo', status: 'enviada', erro: null });
+            await (0, push_service_1.queueAppointmentPush)(client, event.id, 'paciente', kind.startsWith('lembrete') ? 'Você tem um atendimento próximo. Consulte sua agenda.' : 'Há uma atualização na sua agenda.', event.inicio_em);
         }
         if (whatsappStatus) {
             await client.query(`insert into odonto.notificacoes (

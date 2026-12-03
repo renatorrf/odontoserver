@@ -23,6 +23,7 @@
     "multer": "^2.2.0",
     "nodemailer": "^9.0.4",
     "pg": "^8.13.1",
+    "web-push": "4.0.0",
     "zod": "^3.24.1"
   },
   "devDependencies": {

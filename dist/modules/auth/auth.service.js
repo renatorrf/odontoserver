@@ -39,6 +39,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.bootstrapGestor = bootstrapGestor;
 exports.login = login;
 exports.loginPaciente = loginPaciente;
+exports.loginProfessional = loginProfessional;
 exports.changePassword = changePassword;
 exports.requestPasswordReset = requestPasswordReset;
 exports.resetPassword = resetPassword;
@@ -84,10 +85,10 @@ async function saveSession(client, auth, jwtId, expiresAt) {
       values ($1, $2, $3, $4, true, $5)
     `, [auth.usuarioId, auth.empresaId, auth.usuarioEmpresaId, jwtId, expiresAt]);
 }
-function signSession(row) {
+function signSession(row, portal) {
     const jwtId = (0, node_crypto_1.randomUUID)();
     const auth = mapMembership(row);
-    const token = jsonwebtoken_1.default.sign(auth, env_1.env.jwtSecret, {
+    const token = jsonwebtoken_1.default.sign({ ...auth, portal }, env_1.env.jwtSecret, {
         expiresIn: env_1.env.jwtExpiresIn,
         jwtid: jwtId,
         subject: auth.usuarioId,
@@ -121,9 +122,9 @@ function toAuthenticatedSession(row, token, expiresAt, permissions) {
         },
     };
 }
-async function createSession(row) {
+async function createSession(row, portal) {
     return (0, pool_1.transaction)(async (client) => {
-        const session = signSession(row);
+        const session = signSession(row, portal);
         const auth = mapMembership(row);
         const profiles = await (0, access_control_service_1.ensureDefaultAccessProfiles)(client, auth.empresaId, auth.usuarioId);
         await (0, access_control_service_1.assignDefaultProfile)(client, auth, profiles);
@@ -277,7 +278,7 @@ async function getPatientMemberships(input) {
     `, [cpf, input.empresaId ?? null]);
     return result.rows;
 }
-async function resolveLogin(memberships, password, empresaId) {
+async function resolveLogin(memberships, password, empresaId, portal) {
     if (!memberships.length) {
         throw (0, http_error_1.unauthorized)('Usuario ou senha invalidos.');
     }
@@ -295,7 +296,7 @@ async function resolveLogin(memberships, password, empresaId) {
             })),
         };
     }
-    return createSession(memberships[0]);
+    return createSession(memberships[0], portal);
 }
 async function login(input) {
     const memberships = await getMembershipsByLogin(input.login, input.empresaId, [
@@ -309,6 +310,10 @@ async function login(input) {
 async function loginPaciente(input) {
     const memberships = await getPatientMemberships(input);
     return resolveLogin(memberships, input.password, input.empresaId);
+}
+async function loginProfessional(input) {
+    const memberships = await getMembershipsByLogin(input.login, input.empresaId, ['dentista']);
+    return resolveLogin(memberships, input.password, input.empresaId, 'profissional');
 }
 async function changePassword(auth, input) {
     const result = await (0, pool_1.query)('select senha_hash from odonto.usuarios where id = $1 limit 1', [

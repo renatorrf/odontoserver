@@ -1,5 +1,6 @@
 import { query, transaction } from '../../database/pool';
 import { sendAppointmentWhatsApp } from '../../services/whatsapp.service';
+import { queueAppointmentPush } from '../portal-push/push.service';
 
 type NotificationKind =
   | 'confirmacao_agendamento'
@@ -126,6 +127,9 @@ export async function sendScheduleNotification(
         [event.empresa_id, event.paciente_id, event.id, kind, content.title, content.message, createdBy],
       );
       notifications.push({ canal: 'aplicativo', status: 'enviada', erro: null });
+      await queueAppointmentPush(client, event.id, 'paciente',
+        kind.startsWith('lembrete') ? 'Você tem um atendimento próximo. Consulte sua agenda.' : 'Há uma atualização na sua agenda.',
+        event.inicio_em);
     }
     if (whatsappStatus) {
       await client.query(

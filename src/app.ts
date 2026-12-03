@@ -15,6 +15,8 @@ import projectionRoutes from './modules/projection/projection.routes';
 import scheduleRoutes from './modules/schedule/schedule.routes';
 import settingsRoutes from './modules/settings/settings.routes';
 import accessRoutes from './modules/access/access.routes';
+import professionalPortalRoutes from './modules/professional-portal/portal.routes';
+import pushRoutes from './modules/portal-push/push.routes';
 import { requirePermission, requireWritePermission } from './middlewares/permissions';
 import { HttpError } from './utils/http-error';
 
@@ -91,6 +93,8 @@ app.use(
 );
 app.use('/api/acessos', authenticate, accessRoutes);
 app.use('/api/cliente', authenticate, requirePerfil(['paciente']), clientRoutes);
+app.use('/api/portal-profissional', authenticate, requirePerfil(['dentista']), professionalPortalRoutes);
+app.use('/api/portal-push', authenticate, requirePerfil(['paciente','dentista']), pushRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({

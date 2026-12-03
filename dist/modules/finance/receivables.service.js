@@ -27,6 +27,7 @@ const baseSql = `
      group by o.id
   ), payments as (
     select fl.orcamento_id, sum(pg.valor) filter (where pg.estornado_em is null) as valor_pago,
+           sum(pg.valor + pg.desconto - pg.acrescimo) filter (where pg.estornado_em is null) as liquidado,
            max(pg.pago_em) filter (where pg.estornado_em is null) as ultimo_recebimento,
            array_agg(distinct pg.forma_pagamento::text) filter (where pg.estornado_em is null) as formas_pagamento,
            max(pg.parcelas_cartao) filter (where pg.estornado_em is null) as parcelas_cartao
@@ -37,23 +38,42 @@ const baseSql = `
   )
   select q.id as orcamento_id, upper(substr(q.id::text, 1, 8)) as numero, q.paciente_id,
          p.nome as paciente_nome, coalesce(pc.celular, q.whatsapp) as whatsapp, q.origem,
-         q.created_at::text as criado_em, q.vencimento::text, q.valor::text,
+         q.created_at::text as criado_em, coalesce(boleto.vencimento,q.vencimento)::text as vencimento,
+         (q.valor + coalesce(boleto.juros,0))::text as valor,
+         greatest(q.valor + coalesce(boleto.juros,0) - coalesce(pay.liquidado,0),0)::text as saldo,
+         next_boleto.id as proxima_parcela_id, next_boleto.saldo::text as proxima_parcela_saldo,
          coalesce(pay.valor_pago, 0)::text as valor_pago, pay.ultimo_recebimento::text,
          pay.formas_pagamento, pay.parcelas_cartao,
-         case when coalesce(pay.valor_pago, 0) >= q.valor then 'pago'
-              when coalesce(pay.valor_pago, 0) > 0 then 'parcialmente_pago'
-              when q.vencimento < current_date then 'vencido' else 'pendente' end as status
+         case when coalesce(pay.liquidado, 0) >= q.valor + coalesce(boleto.juros,0) then 'pago'
+              when coalesce(boleto.vencimento,q.vencimento) < current_date then 'vencido'
+              when coalesce(pay.liquidado, 0) > 0 then 'parcialmente_pago' else 'pendente' end as status
     from quote_values q
     join odonto.pacientes p on p.id = q.paciente_id and p.empresa_id = q.empresa_id
     left join odonto.paciente_contatos pc on pc.paciente_id = p.id
-    left join payments pay on pay.orcamento_id = q.id`;
+    left join payments pay on pay.orcamento_id = q.id
+    left join lateral (
+      select sum(f.boleto_juros) as juros, min(f.vencimento) filter (where f.status<>'pago') as vencimento
+        from odonto.paciente_financeiro_lancamentos f where f.empresa_id=q.empresa_id and f.orcamento_id=q.id
+          and f.boleto_operacao_id is not null and f.status<>'cancelado'
+    ) boleto on true
+    left join lateral (
+      select f.id, greatest(f.valor-coalesce(sum(pg.valor+pg.desconto-pg.acrescimo),0),0) as saldo
+        from odonto.paciente_financeiro_lancamentos f
+        left join odonto.paciente_financeiro_pagamentos pg
+          on pg.empresa_id=f.empresa_id and pg.lancamento_id=f.id and pg.estornado_em is null
+       where f.empresa_id=q.empresa_id and f.orcamento_id=q.id and f.boleto_operacao_id is not null
+         and f.status not in ('cancelado','pago')
+       group by f.id order by f.vencimento,f.numero_parcela limit 1
+    ) next_boleto on true`;
 function map(row) {
     const valor = Number(row.valor);
     const pago = Number(row.valor_pago);
     return { orcamentoId: row.orcamento_id, numero: row.numero, pacienteId: row.paciente_id,
         pacienteNome: row.paciente_nome, whatsapp: row.whatsapp, origem: row.origem,
         criadoEm: row.criado_em, vencimento: row.vencimento, valor, valorPago: pago,
-        saldo: Math.max(0, valor - pago), ultimoRecebimento: row.ultimo_recebimento,
+        saldo: Number(row.saldo), ultimoRecebimento: row.ultimo_recebimento,
+        proximaParcelaId: row.proxima_parcela_id,
+        proximaParcelaSaldo: row.proxima_parcela_saldo == null ? null : Number(row.proxima_parcela_saldo),
         formasPagamento: row.formas_pagamento ?? [], parcelasCartao: row.parcelas_cartao, status: row.status };
 }
 async function logRejectedFinancialOperation(auth, action, entityId, payload) {
@@ -67,19 +87,17 @@ async function logRejectedFinancialOperation(auth, action, entityId, payload) {
     }
 }
 async function listReceivables(auth, input) {
-    const result = await (0, pool_1.query)(`with filtered as (
+    const result = await (0, pool_1.query)(`with source as (
     ${baseSql}
     where q.created_at::date between $2 and $3
-      and ($4 = 'todos' or (case when coalesce(pay.valor_pago, 0) >= q.valor then 'pago'
-        when coalesce(pay.valor_pago, 0) > 0 then 'parcialmente_pago'
-        when q.vencimento < current_date then 'vencido' else 'pendente' end) = $4)
       and ($5 = '' or odonto.search_text(p.nome) like '%' || odonto.search_text($5) || '%'
         or (regexp_replace($5, '\\D', '', 'g') <> '' and regexp_replace(coalesce(pc.celular, q.whatsapp, ''), '\\D', '', 'g') like '%' || regexp_replace($5, '\\D', '', 'g') || '%'))
 
-  ) select count(*)::text as quantidade,coalesce(sum(valor::numeric),0)::text as total,
+  ), filtered as (select * from source where $4='todos' or status=$4)
+  select count(*)::text as quantidade,coalesce(sum(valor::numeric),0)::text as total,
     coalesce(sum(valor_pago::numeric),0)::text as recebido,
-    coalesce(sum(greatest(0,valor::numeric-valor_pago::numeric)),0)::text as saldo,
-    coalesce(sum(greatest(0,valor::numeric-valor_pago::numeric)) filter (where status='vencido'),0)::text as vencido,
+    coalesce(sum(saldo::numeric),0)::text as saldo,
+    coalesce(sum(saldo::numeric) filter (where status='vencido'),0)::text as vencido,
     (select coalesce(json_agg(page),'[]'::json) from
       (select * from filtered order by vencimento,paciente_nome,orcamento_id limit $6 offset $7) page) as items
     from filtered`, [auth.empresaId, input.inicio, input.fim, input.status, input.search, input.limite, (input.pagina - 1) * input.limite]);
@@ -105,7 +123,7 @@ async function receiveQuote(auth, quoteId, input, approval) {
             const quote = await client.query(`
       select paciente_id, nome_contato, desconto_valor::text
         from odonto.orcamentos
-       where id = $1 and empresa_id = $2 and status not in ('cancelado', 'expirado')
+       where id = $1 and empresa_id = $2 and status not in ('cancelado', 'expirado', 'nao_aprovado', 'recusado')
        for update`, [quoteId, auth.empresaId]);
             if (!quote.rowCount)
                 throw (0, http_error_1.notFound)('Orcamento nao encontrado.');
@@ -117,7 +135,7 @@ async function receiveQuote(auth, quoteId, input, approval) {
              coalesce(sum(valor_total) filter (where cortesia), 0)::text as cortesias,
              coalesce(sum(desconto_valor) filter (where not cortesia), 0)::text as descontos_itens
         from odonto.orcamento_itens where orcamento_id = $1`, [quoteId]);
-            const total = Math.max(0, Number(values.rows[0].bruto) - Number(values.rows[0].cortesias)
+            let total = Math.max(0, Number(values.rows[0].bruto) - Number(values.rows[0].cortesias)
                 - Number(values.rows[0].descontos_itens) - Number(current.desconto_valor));
             if (total <= 0)
                 throw (0, http_error_1.badRequest)('O orcamento nao possui valor para recebimento.');
@@ -128,57 +146,70 @@ async function receiveQuote(auth, quoteId, input, approval) {
                 return { id: operationAfterLock.rows[0].id, valor: Number(operationAfterLock.rows[0].valor), idempotente: true };
             }
             let titleCreated = false;
-            let entry = await client.query(`select id from odonto.paciente_financeiro_lancamentos
-      where empresa_id = $1 and orcamento_id = $2 and status <> 'cancelado' order by created_at limit 1 for update`, [auth.empresaId, quoteId]);
-            if (!entry.rowCount) {
-                entry = await client.query(`insert into odonto.paciente_financeiro_lancamentos
+            const titles = await client.query(`select id,valor::text,status::text,(boleto_operacao_id is not null or total_parcelas > 1) as boleto,
+          boleto_banco_id as banco_id from odonto.paciente_financeiro_lancamentos
+        where empresa_id=$1 and orcamento_id=$2 and status<>'cancelado'
+        order by vencimento,numero_parcela,created_at for update`, [auth.empresaId, quoteId]);
+            const hasInstallments = titles.rows.some((title) => title.boleto);
+            const selected = hasInstallments ? titles.rows.find((title) => title.status !== 'pago') : titles.rows[0];
+            if (hasInstallments && !selected)
+                throw (0, http_error_1.conflict)('Todas as parcelas deste orcamento ja foram pagas.');
+            if (input.tituloId && input.tituloId !== selected?.id)
+                throw (0, http_error_1.conflict)('O titulo pendente mudou. Atualize o saldo antes de receber.');
+            if (hasInstallments && selected)
+                total = Number(selected.valor);
+            let entryId = selected?.id;
+            if (!entryId) {
+                const entry = await client.query(`insert into odonto.paciente_financeiro_lancamentos
         (empresa_id, paciente_id, orcamento_id, descricao, vencimento, valor, created_by, updated_by)
         values ($1, $2, $3, $4, current_date, $5, $6, $6) returning id`, [auth.empresaId, current.paciente_id, quoteId, `Orcamento #${quoteId.slice(0, 8).toUpperCase()} - ${current.nome_contato}`, total, auth.usuarioId]);
                 titleCreated = true;
+                entryId = entry.rows[0].id;
             }
             if (titleCreated) {
                 await client.query(`insert into odonto.audit_logs (empresa_id, usuario_id, entidade, entidade_id, acao, payload)
         values ($1, $2, 'paciente_financeiro_lancamento', $3, 'titulo_criado', $4::jsonb)`, [auth.empresaId,
-                    auth.usuarioId, entry.rows[0].id, JSON.stringify({ perfil: auth.perfil, pacienteId: current.paciente_id,
+                    auth.usuarioId, entryId, JSON.stringify({ perfil: auth.perfil, pacienteId: current.paciente_id,
                         orcamentoId: quoteId, agendamentoId: input.agendamentoId ?? null, origem: input.origem, valor: total })]);
             }
             const paid = await client.query(`select coalesce(sum(valor), 0)::text as recebido,
       coalesce(sum(desconto), 0)::text as desconto, coalesce(sum(acrescimo), 0)::text as acrescimo
-      from odonto.paciente_financeiro_pagamentos where empresa_id = $1 and lancamento_id = $2 and estornado_em is null`, [auth.empresaId, entry.rows[0].id]);
+      from odonto.paciente_financeiro_pagamentos where empresa_id = $1 and lancamento_id = $2 and estornado_em is null`, [auth.empresaId, entryId]);
             const received = Number(paid.rows[0].recebido);
             const balance = (0, receivables_calculator_1.calculateFinancialPosition)({ valor: total, recebido: received, desconto: Number(paid.rows[0].desconto), acrescimo: Number(paid.rows[0].acrescimo) }).saldo;
             if (input.desconto > balance)
                 throw (0, http_error_1.badRequest)('O desconto excede o saldo do titulo.');
             if (input.valor + input.desconto > balance + input.acrescimo + 0.005)
                 throw (0, http_error_1.badRequest)(`O valor excede o saldo de ${balance.toFixed(2)}.`);
-            if (input.bancoId) {
-                const bank = await client.query('select 1 from odonto.bancos where id = $1 and empresa_id = $2 and ativo', [input.bancoId, auth.empresaId]);
+            const bankId = input.bancoId ?? (input.formaPagamento === 'boleto' ? selected?.banco_id : null) ?? null;
+            if (bankId) {
+                const bank = await client.query('select 1 from odonto.bancos where id = $1 and empresa_id = $2 and ativo', [bankId, auth.empresaId]);
                 if (!bank.rowCount)
                     throw (0, http_error_1.badRequest)('Conta bancaria invalida ou inativa.');
             }
             const payment = await client.query(`insert into odonto.paciente_financeiro_pagamentos
       (empresa_id, lancamento_id, valor, forma_pagamento, parcelas_cartao, pago_em, referencia, banco_id, observacoes,
        desconto, acrescimo, idempotency_key, created_by)
-      values ($1, $2, $3, $4::odonto.paciente_forma_pagamento, $5, coalesce($6::timestamptz, now()), $7, $8, $9, $10, $11, $12, $13) returning id`, [auth.empresaId, entry.rows[0].id, input.valor, input.formaPagamento, input.parcelasCartao ?? null,
-                input.recebidoEm ?? null, input.referencia ?? null, input.bancoId ?? null, input.observacoes ?? null,
+      values ($1, $2, $3, $4::odonto.paciente_forma_pagamento, $5, coalesce($6::timestamptz, now()), $7, $8, $9, $10, $11, $12, $13) returning id`, [auth.empresaId, entryId, input.valor, input.formaPagamento, input.parcelasCartao ?? null,
+                input.recebidoEm ?? null, input.referencia ?? null, bankId, input.observacoes ?? null,
                 input.desconto, input.acrescimo, input.idempotencyKey, auth.usuarioId]);
             const newPaid = received + input.valor;
             const position = (0, receivables_calculator_1.calculateFinancialPosition)({ valor: total, recebido: newPaid, desconto: Number(paid.rows[0].desconto) + input.desconto, acrescimo: Number(paid.rows[0].acrescimo) + input.acrescimo });
             const newBalance = position.saldo;
             const status = position.status;
             await client.query(`update odonto.paciente_financeiro_lancamentos set status = $3::odonto.paciente_financeiro_status,
-      updated_by = $4 where id = $1 and empresa_id = $2`, [entry.rows[0].id, auth.empresaId, status, auth.usuarioId]);
+      valor = $5, updated_by = $4 where id = $1 and empresa_id = $2`, [entryId, auth.empresaId, status, auth.usuarioId, total]);
             await client.query(`update odonto.orcamentos set status = case when status in ('rascunho','enviado','aguardando_aprovacao') then 'aprovado' else status end,
       updated_by = $3, updated_at = now() where id = $1 and empresa_id = $2`, [quoteId, auth.empresaId, auth.usuarioId]);
             await client.query(`insert into odonto.audit_logs (empresa_id, usuario_id, entidade, entidade_id, acao, payload)
       values ($1, $2, 'paciente_financeiro_lancamento', $3, $4, $5::jsonb)`, [auth.empresaId, auth.usuarioId,
-                entry.rows[0].id, status === 'pago' ? 'recebimento_integral' : 'recebimento_parcial', JSON.stringify({
+                entryId, status === 'pago' ? 'recebimento_integral' : 'recebimento_parcial', JSON.stringify({
                     perfil: auth.perfil, pacienteId: current.paciente_id, orcamentoId: quoteId, agendamentoId: input.agendamentoId ?? null,
                     recebimentoId: payment.rows[0].id, origem: input.origem, valor: input.valor, desconto: input.desconto,
                     acrescimo: input.acrescimo, saldoAnterior: balance, saldoNovo: newBalance, formaPagamento: input.formaPagamento,
                     solicitacaoAprovacaoId: approval?.approvalId ?? null, aprovadoPor: approval?.approvedBy ?? null,
                 })]);
-            return { id: payment.rows[0].id, tituloId: entry.rows[0].id, valor: input.valor, valorPago: newPaid, saldo: newBalance, status, idempotente: false };
+            return { id: payment.rows[0].id, tituloId: entryId, valor: input.valor, valorPago: newPaid, saldo: newBalance, status, idempotente: false };
         });
     }
     catch (error) {

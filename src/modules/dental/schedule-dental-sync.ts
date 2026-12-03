@@ -47,11 +47,16 @@ export async function syncScheduledItems(client:PoolClient,auth:AuthContext,even
   }
 }
 
-export async function syncQuoteFromSchedule(client:PoolClient,auth:AuthContext,eventId:string,quoteId:string,patientId:string|null) {
+export async function syncQuoteFromSchedule(client:PoolClient,auth:AuthContext,eventId:string,quoteId:string,patientId:string|null, requested: ScheduleEventInput['procedimentos'] = []) {
   const items=await client.query('select * from odonto.agenda_evento_procedimentos where agenda_evento_id=$1 and empresa_id=$2 order by created_at,id',[eventId,auth.empresaId]);
   for(const [index,item] of items.rows.entries()) {
+    const benefit = requested.find((candidate) => candidate.id === item.id)
+      ?? requested.find((candidate) => !candidate.id && candidate.catalogoProcedimentoId === item.catalogo_procedimento_id);
     // A scheduled extraction may differ from its plan, but must not reprice that plan.
-    if(item.orcamento_item_id && item.extracao) continue;
+    if(item.orcamento_item_id && item.extracao) {
+      if (benefit?.cortesia !== undefined) await updateCourtesy(client, auth, item.orcamento_item_id, benefit);
+      continue;
+    }
     if (!item.orcamento_item_id) {
       const legacy = await client.query(`select 1 from odonto.orcamento_itens i where i.empresa_id=$1 and i.orcamento_id=$2
         and i.catalogo_procedimento_id=$3 and not exists(select 1 from odonto.agenda_evento_procedimentos a
@@ -67,9 +72,18 @@ export async function syncQuoteFromSchedule(client:PoolClient,auth:AuthContext,e
       [id,auth.empresaId,quoteId,item.catalogo_procedimento_id,item.descricao,item.quantidade,
         Number(item.valor)/item.quantidade,item.valor,index,Math.max(5,Math.round(item.duracao_minutos/item.quantidade)),item.extracao,item.forma_cobranca]);
     // Do not overwrite the original planned teeth when rescheduling the execution.
+    if (benefit?.cortesia !== undefined) await updateCourtesy(client, auth, id, benefit);
     if(!item.orcamento_item_id) {
       await writeTeeth(client,auth,'orcamento_item_id',id,patientId,await readTeeth(client,auth,'agenda_item_id',item.id),{orcamentoId:quoteId,agendamentoId:eventId});
       await client.query('update odonto.agenda_evento_procedimentos set orcamento_item_id=$3 where id=$1 and empresa_id=$2',[item.id,auth.empresaId,id]);
     }
   }
+}
+
+async function updateCourtesy(client: PoolClient, auth: AuthContext, id: string, item: ScheduleEventInput['procedimentos'][number]) {
+  await client.query(`update odonto.orcamento_itens
+    set cortesia=$3, cortesia_justificativa=$4,
+        cortesia_autorizada_por=case when $3 then $5::uuid else null end
+    where id=$1 and empresa_id=$2 and (cortesia is distinct from $3 or cortesia_justificativa is distinct from $4)`,
+  [id, auth.empresaId, item.cortesia, item.cortesia ? item.cortesiaJustificativa : null, auth.usuarioId]);
 }

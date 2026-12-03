@@ -33,6 +33,18 @@ async function authenticate(req, _res, next) {
         if (!active.rowCount)
             throw (0, http_error_1.unauthorized)('Sessao revogada, bloqueada ou expirada.');
         const current = active.rows[0];
+        if (payload.portal === 'profissional') {
+            const changePassword = req.baseUrl === '/api/auth' && req.path === '/alterar-senha';
+            const portalRoute = ['/api/portal-profissional', '/api/portal-push'].includes(req.baseUrl);
+            if (current.perfil !== 'dentista' || (!portalRoute && !changePassword)) {
+                next((0, http_error_1.forbidden)('Esta sessao e exclusiva do portal do profissional.'));
+                return;
+            }
+            if (current.senha_temporaria && !changePassword) {
+                next((0, http_error_1.forbidden)('Altere a senha temporaria para acessar o portal.'));
+                return;
+            }
+        }
         req.auth = {
             usuarioId: current.usuario_id,
             empresaId: current.empresa_id,

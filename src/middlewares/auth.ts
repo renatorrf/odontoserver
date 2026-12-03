@@ -16,6 +16,7 @@ interface AuthPayload extends jwt.JwtPayload {
   login: string;
   senhaTemporaria?: boolean;
   pacienteId?: string | null;
+  portal?: 'profissional';
 }
 
 export async function authenticate(req: Request, _res: Response, next: NextFunction): Promise<void> {
@@ -45,6 +46,18 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
          limit 1`, [payload.jti, payload.usuarioId, payload.empresaId]);
     if (!active.rowCount) throw unauthorized('Sessao revogada, bloqueada ou expirada.');
     const current = active.rows[0];
+    if (payload.portal === 'profissional') {
+      const changePassword = req.baseUrl === '/api/auth' && req.path === '/alterar-senha';
+      const portalRoute = ['/api/portal-profissional','/api/portal-push'].includes(req.baseUrl);
+      if (current.perfil !== 'dentista' || (!portalRoute && !changePassword)) {
+        next(forbidden('Esta sessao e exclusiva do portal do profissional.'));
+        return;
+      }
+      if (current.senha_temporaria && !changePassword) {
+        next(forbidden('Altere a senha temporaria para acessar o portal.'));
+        return;
+      }
+    }
 
     req.auth = {
       usuarioId: current.usuario_id,

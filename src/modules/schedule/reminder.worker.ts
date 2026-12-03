@@ -1,5 +1,6 @@
 import { transaction } from '../../database/pool';
 import { sendScheduleNotification } from './schedule-notification.service';
+import { processPushQueue } from '../portal-push/push.service';
 
 let running = false;
 
@@ -66,10 +67,13 @@ export async function processUpcomingAppointmentReminders(): Promise<number> {
 }
 
 export function startAppointmentReminderWorker(): NodeJS.Timeout {
-  void processUpcomingAppointmentReminders().catch((error) => console.error('appointment reminder failed', error));
-  const timer = setInterval(() => {
-    void processUpcomingAppointmentReminders().catch((error) => console.error('appointment reminder failed', error));
-  }, 60_000);
+  const tick = () => {
+    void processUpcomingAppointmentReminders()
+      .catch((error) => console.error('appointment reminder failed', error))
+      .finally(() => processPushQueue().catch(() => console.error('portal push queue failed')));
+  };
+  tick();
+  const timer = setInterval(tick, 60_000);
   timer.unref();
   return timer;
 }

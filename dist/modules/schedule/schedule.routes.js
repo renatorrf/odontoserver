@@ -1,11 +1,22 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
+const zod_1 = require("zod");
+const pool_1 = require("../../database/pool");
 const async_handler_1 = require("../../utils/async-handler");
 const schedule_schemas_1 = require("./schedule.schemas");
 const availability_service_1 = require("./availability.service");
 const schedule_service_1 = require("./schedule.service");
 const router = (0, express_1.Router)();
+router.get('/ausencias', (0, async_handler_1.asyncHandler)(async (req, res) => {
+    const { data } = zod_1.z.object({ data: zod_1.z.string().date() }).parse(req.query);
+    const result = await (0, pool_1.query)(`
+    select distinct profissional_id from odonto.agenda_eventos
+     where empresa_id=$1 and ausencia_profissional and status<>'cancelado'
+       and inicio_em < (($2::date+1)::timestamp at time zone 'America/Sao_Paulo')
+       and fim_em > ($2::date::timestamp at time zone 'America/Sao_Paulo')`, [req.auth.empresaId, data]);
+    res.json({ profissionais: result.rows.map((row) => row.profissional_id) });
+}));
 router.get('/disponibilidade', (0, async_handler_1.asyncHandler)(async (req, res) => {
     const input = schedule_schemas_1.availabilityQuerySchema.parse(req.query);
     res.json({ success: true, disponibilidade: await (0, availability_service_1.listProfessionalAvailability)(req.auth, input) });

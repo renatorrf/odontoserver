@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calculateFinancialPosition, calculateQuoteTotal } from './receivables.calculator';
+import { calculateFinancialPosition, calculateQuoteTotal, splitBoleto } from './receivables.calculator';
 import { quoteReceiptSchema, paymentReversalSchema } from './receivables.schemas';
 import { quotePayloadSchema } from '../commercial/commercial.schemas';
+
+test('distribui principal e juros em centavos, com ajuste na ultima parcela', () => {
+  assert.deepEqual(splitBoleto(100, 3, 2), [
+    { valor: 33.99, juros: 0.66 }, { valor: 33.99, juros: 0.66 }, { valor: 34.02, juros: 0.68 },
+  ]);
+  assert.deepEqual(splitBoleto(100, 3, 0), [
+    { valor: 33.33, juros: 0 }, { valor: 33.33, juros: 0 }, { valor: 33.34, juros: 0 },
+  ]);
+  assert.equal(splitBoleto(0.02, 3, 0), null);
+});
 
 test('liquida pagamento integral', () => assert.deepEqual(
   calculateFinancialPosition({ valor: 150, recebido: 150, desconto: 0, acrescimo: 0 }), { saldo: 0, status: 'pago' },

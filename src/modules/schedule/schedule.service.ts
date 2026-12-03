@@ -4,7 +4,7 @@ import { completeExtractions } from '../dental/dental.service';
 import { syncScheduledItems, syncQuoteFromSchedule } from '../dental/schedule-dental-sync';
 import { query, transaction } from '../../database/pool';
 import { AuthContext } from '../../types/public';
-import { badRequest, conflict, notFound } from '../../utils/http-error';
+import { badRequest, conflict, forbidden, notFound } from '../../utils/http-error';
 import { optionalText } from '../../utils/normalize';
 import {
   ReturnAlertInput,
@@ -20,9 +20,18 @@ import { scheduleStatusTransitions, ScheduleStatus } from './schedule-status';
 import { anamnesisAlertLabels } from '../patients/anamnesis.config';
 import { resolveAutomaticOrthodonticReturn } from './orthodontic-return.service';
 import { createOrLinkAgendaPreRegistration } from '../patients/patient.service';
+import { assertQuoteCompositionEditable, readQuoteComposition, syncUnpaidQuoteTitle } from '../finance/quote-titles';
+import { hasAccessPermission } from '../access/access-control.service';
+import { noteAppointment, pendingProposalSql } from '../professional-portal/portal.service';
 
 interface EventRow {
   id: string;
+  paciente_confirmou_em: string | null;
+  profissional_confirmou_em: string | null;
+  profissional_atraso_minutos: number | null;
+  solicitacao_troca_em: string | null;
+  ausencia_profissional: boolean;
+  proposta: { id: string; inicioEm: string; fimEm: string } | null;
   tipo: 'consulta' | 'compromisso';
   profissional_id: string | null;
   profissional_nome: string | null;
@@ -43,12 +52,15 @@ interface EventRow {
   primeira_consulta: boolean;
   status: string;
   orcamento_id: string | null;
+  orcamento_status: string | null;
   orcamento_numero: string | null;
   orcamento_valor: string | null;
   orcamento_saldo: string | null;
   titulo_financeiro_id: string | null;
   proxima_parcela: number | null;
   proxima_parcela_total: number | null;
+  proxima_parcela_saldo: string | null;
+  boleto_parcelado: boolean;
   proximo_vencimento: string | null;
   alerta_anamnese: boolean;
   anamnese_atualizada_em: string | null;
@@ -66,6 +78,8 @@ interface EventRow {
     dentes: Tooth[];
     catalogoProcedimentoId: string | null;
     descricao: string;
+    cortesia: boolean;
+    cortesiaJustificativa: string | null;
     valor: string | null;
     quantidade: number;
     duracaoMinutos: number;
@@ -85,6 +99,7 @@ interface AlertRow {
   id: string;
   paciente_id: string;
   paciente_nome: string;
+  paciente_celular: string | null;
   profissional_id: string | null;
   profissional_nome: string | null;
   motivo: string;
@@ -230,9 +245,9 @@ async function syncConsultationQuote(
     const updated = await client.query(
       `update odonto.orcamentos
           set paciente_id = $3, profissional_id = $4, nome_contato = $5, whatsapp = $6,
-              origem = 'consulta',
               status = case when status in ('em_execucao', 'concluido') then status else 'aprovado' end,
-              observacoes = $7, aprovado_em = coalesce(aprovado_em, now()), updated_by = $8
+              observacoes = case when origem='consulta' then $7 else observacoes end,
+              aprovado_em = coalesce(aprovado_em, now()), updated_by = $8
         where id = $1 and empresa_id = $2`,
       [quoteId, auth.empresaId, input.pacienteId, input.profissionalId, patientName,
         patientWhatsapp, optionalText(input.observacoesProcedimentos), auth.usuarioId],
@@ -260,30 +275,8 @@ async function syncConsultationQuote(
     );
   }
 
-  await syncQuoteFromSchedule(client,auth,eventId,quoteId,input.pacienteId ?? null);
-
-  const createdFinancialTitle = await client.query<{ id: string }>(
-    `insert into odonto.paciente_financeiro_lancamentos (
-       empresa_id, paciente_id, orcamento_id, descricao, vencimento, valor, created_by, updated_by
-     ) select $1::uuid, $2::uuid, $3::uuid,
-              'Orcamento #' || upper(substr($3::uuid::text, 1, 8)), $4::date,
-              coalesce(sum(valor_total), 0), $5, $5
-         from odonto.orcamento_itens
-        where orcamento_id = $3::uuid
-          and not exists (select 1 from odonto.paciente_financeiro_lancamentos fl
-            where fl.empresa_id = $1::uuid
-              and fl.orcamento_id = $3::uuid
-              and fl.status <> 'cancelado')
-       having coalesce(sum(valor_total), 0) > 0
-       returning id`,
-    [auth.empresaId, input.pacienteId, quoteId, input.inicioEm.slice(0, 10), auth.usuarioId],
-  );
-  if (createdFinancialTitle.rowCount) {
-    await client.query(`insert into odonto.audit_logs (empresa_id, usuario_id, entidade, entidade_id, acao, payload)
-      values ($1, $2, 'paciente_financeiro_lancamento', $3, 'titulo_criado', $4::jsonb)`, [auth.empresaId,
-      auth.usuarioId, createdFinancialTitle.rows[0].id, JSON.stringify({ perfil: auth.perfil, pacienteId: input.pacienteId,
-        orcamentoId: quoteId, agendamentoId: eventId, origem: 'agenda' })]);
-  }
+  await syncQuoteFromSchedule(client,auth,eventId,quoteId,input.pacienteId ?? null,input.procedimentos);
+  await syncUnpaidQuoteTitle(client, auth, quoteId, input.inicioEm.slice(0, 10), 'agenda');
 
   return quoteId;
 }
@@ -415,9 +408,9 @@ async function scheduleAutomaticOrthodonticReturn(
   }
 }
 
-function mapEvent(row: EventRow, auth: AuthContext) {
+function mapEvent(row: EventRow, auth: AuthContext, canRegisterReceipt: boolean) {
   const canViewClinical = ['portal_admin', 'gestor', 'dentista'].includes(auth.perfil);
-  const canViewFinance = ['portal_admin', 'gestor'].includes(auth.perfil);
+  const canViewFinance = canRegisterReceipt || ['portal_admin', 'gestor'].includes(auth.perfil);
   const alertLabels = canViewClinical
     ? row.anamnese_alertas.map((code) => anamnesisAlertLabels[code]).filter(Boolean)
     : [];
@@ -432,6 +425,12 @@ function mapEvent(row: EventRow, auth: AuthContext) {
   return {
     id: row.id,
     tipo: row.tipo,
+    pacienteConfirmouEm: row.paciente_confirmou_em,
+    profissionalConfirmouEm: row.profissional_confirmou_em,
+    atrasoProfissionalMinutos: row.profissional_atraso_minutos,
+    solicitacaoTrocaEm: row.solicitacao_troca_em,
+    ausenciaProfissional: row.ausencia_profissional,
+    propostaHorario: row.proposta,
     profissionalId: row.profissional_id,
     profissionalNome: row.profissional_nome,
     profissionalCor: row.profissional_cor,
@@ -456,6 +455,8 @@ function mapEvent(row: EventRow, auth: AuthContext) {
       id:procedure.id, extracao:procedure.extracao, formaCobranca:procedure.formaCobranca, dentes:procedure.dentes,
       catalogoProcedimentoId: procedure.catalogoProcedimentoId,
       descricao: procedure.descricao,
+      cortesia: procedure.cortesia,
+      cortesiaJustificativa: procedure.cortesiaJustificativa,
       valor: procedure.valor == null ? null : Number(procedure.valor),
       quantidade: procedure.quantidade,
       duracaoMinutos: procedure.duracaoMinutos,
@@ -470,9 +471,13 @@ function mapEvent(row: EventRow, auth: AuthContext) {
     tituloFinanceiroId: canViewFinance ? row.titulo_financeiro_id : null,
     proximaParcela: canViewFinance ? row.proxima_parcela : null,
     proximaParcelaTotal: canViewFinance ? row.proxima_parcela_total : null,
+    proximaParcelaSaldo: canViewFinance && row.proxima_parcela_saldo != null ? Number(row.proxima_parcela_saldo) : null,
+    boletoParcelado: canViewFinance && row.boleto_parcelado,
     proximoVencimento: canViewFinance ? row.proximo_vencimento : null,
     podeVisualizarFinanceiro: canViewFinance,
-    podeReceber: canViewFinance && Boolean(row.titulo_financeiro_id) && Number(quoteBalance ?? 0) > 0,
+    podeReceber: canRegisterReceipt && row.tipo === 'consulta' && row.status !== 'cancelado'
+      && !['cancelado','expirado','nao_aprovado','recusado'].includes(row.orcamento_status ?? '')
+      && Boolean(row.orcamento_id && row.paciente_id) && Number(quoteBalance ?? 0) > 0,
     alertaAnamnese: canViewClinical && alertLabels.length > 0,
     anamneseSituacao: anamnesisStatus,
     anamneseAtualizadaEm: row.anamnese_atualizada_em,
@@ -491,6 +496,7 @@ function mapAlert(row: AlertRow) {
     id: row.id,
     pacienteId: row.paciente_id,
     pacienteNome: row.paciente_nome,
+    pacienteCelular: row.paciente_celular,
     profissionalId: row.profissional_id,
     profissionalNome: row.profissional_nome,
     motivo: row.motivo,
@@ -504,6 +510,8 @@ function mapAlert(row: AlertRow) {
 const eventSelect = `
   select
     ae.*,
+    proposed.proposta,
+    quote.status::text as orcamento_status,
     p.nome as profissional_nome,
     p.cor_agenda as profissional_cor,
     pac.nome as paciente_nome,
@@ -511,8 +519,10 @@ const eventSelect = `
     pc.email as paciente_email,
     coalesce(procedure_list.procedimentos, '[]'::json) as procedimentos,
     upper(substr(ae.orcamento_id::text, 1, 8)) as orcamento_numero,
-    quote_values.total::text as orcamento_valor,
-    greatest(coalesce(quote_values.total, 0) - coalesce(quote_payments.paid, 0), 0)::text as orcamento_saldo,
+    (quote_values.total + coalesce(boleto.juros,0))::text as orcamento_valor,
+    greatest(coalesce(quote_values.total, 0) + coalesce(boleto.juros,0) - coalesce(quote_payments.paid, 0), 0)::text as orcamento_saldo,
+    coalesce(boleto.ativo,false) as boleto_parcelado,
+    boleto.saldo::text as proxima_parcela_saldo,
     quote_payments.titulo_id as titulo_financeiro_id,
     quote_payments.numero_parcela as proxima_parcela,
     quote_payments.total_parcelas as proxima_parcela_total,
@@ -523,6 +533,7 @@ const eventSelect = `
     notes_user.nome as observacoes_procedimentos_responsavel,
     coalesce(status_history.items, '[]'::json) as historico_status
   from odonto.agenda_eventos ae
+  left join lateral (${pendingProposalSql}) proposed on true
   left join odonto.profissionais p on p.id = ae.profissional_id and p.empresa_id = ae.empresa_id
   left join odonto.pacientes pac on pac.id = ae.paciente_id and pac.empresa_id = ae.empresa_id
   left join odonto.paciente_contatos pc on pc.paciente_id = pac.id
@@ -549,12 +560,15 @@ const eventSelect = `
       'dentes', coalesce((select json_agg(json_build_object('numero',d.numero_dente,'denticao',d.tipo_denticao) order by d.numero_dente) from odonto.procedimento_dentes d where d.agenda_item_id=aep.id and d.empresa_id=aep.empresa_id),'[]'::json),
       'catalogoProcedimentoId', aep.catalogo_procedimento_id,
       'descricao', aep.descricao,
+      'cortesia', coalesce(oi.cortesia, false),
+      'cortesiaJustificativa', oi.cortesia_justificativa,
       'valor', aep.valor,
       'quantidade', aep.quantidade,
       'duracaoMinutos', aep.duracao_minutos,
       'status', aep.status::text
     ) order by aep.descricao) as procedimentos
       from odonto.agenda_evento_procedimentos aep
+      left join odonto.orcamento_itens oi on oi.id=aep.orcamento_item_id and oi.empresa_id=aep.empresa_id
      where aep.agenda_evento_id = ae.id and aep.empresa_id = ae.empresa_id
   ) procedure_list on true
   left join lateral (
@@ -565,6 +579,18 @@ const eventSelect = `
       from odonto.orcamento_itens oi where oi.orcamento_id = quote.id
   ) quote_values on true
   left join lateral (
+    select bool_or(true) as ativo, sum(f.boleto_juros) as juros,
+           (array_agg(greatest(f.valor-coalesce(p.pago,0),0) order by f.vencimento, f.numero_parcela)
+             filter (where f.status <> 'pago'))[1] as saldo
+      from odonto.paciente_financeiro_lancamentos f
+      left join lateral (
+        select sum(pg.valor+pg.desconto-pg.acrescimo) as pago from odonto.paciente_financeiro_pagamentos pg
+          where pg.empresa_id=f.empresa_id and pg.lancamento_id=f.id and pg.estornado_em is null
+      ) p on true
+      where f.empresa_id=ae.empresa_id and f.orcamento_id=ae.orcamento_id
+        and f.boleto_operacao_id is not null and f.status<>'cancelado'
+  ) boleto on true
+  left join lateral (
     select coalesce(sum(pg.valor + pg.desconto - pg.acrescimo) filter (where pg.estornado_em is null), 0) as paid,
            pending.id as titulo_id, pending.numero_parcela, pending.total_parcelas, pending.vencimento
       from odonto.paciente_financeiro_lancamentos fl
@@ -573,7 +599,7 @@ const eventSelect = `
         from odonto.paciente_financeiro_lancamentos x where x.empresa_id = ae.empresa_id
           and x.orcamento_id = ae.orcamento_id and x.status in ('pendente','parcialmente_pago','vencido')
         order by x.vencimento, x.numero_parcela limit 1) pending on true
-     where fl.empresa_id = ae.empresa_id and fl.orcamento_id = ae.orcamento_id
+     where fl.empresa_id = ae.empresa_id and fl.orcamento_id = ae.orcamento_id and fl.status <> 'cancelado'
      group by pending.id, pending.numero_parcela, pending.total_parcelas, pending.vencimento
   ) quote_payments on true
   left join lateral (
@@ -608,7 +634,8 @@ export async function listEvents(auth: AuthContext, input: ScheduleQuery) {
     [auth.empresaId, input.inicio, input.fim, input.profissionalIds, input.search],
   );
   if(result.rows.length>5000) throw badRequest('Muitos agendamentos. Reduza o periodo ou filtre por paciente/profissional.');
-  return result.rows.map((row) => mapEvent(row, auth));
+  const canRegisterReceipt = await hasAccessPermission(auth, 'financeiro.recebimentos.registrar');
+  return result.rows.map((row) => mapEvent(row, auth, canRegisterReceipt));
 }
 
 export async function getEvent(auth: AuthContext, id: string) {
@@ -622,10 +649,13 @@ export async function getEvent(auth: AuthContext, id: string) {
   if (!result.rowCount) {
     throw notFound('Agendamento nao encontrado.');
   }
-  return mapEvent(result.rows[0], auth);
+  return mapEvent(result.rows[0], auth, await hasAccessPermission(auth, 'financeiro.recebimentos.registrar'));
 }
 
 export async function createEvent(auth: AuthContext, input: ScheduleEventInput) {
+  if (input.procedimentos.some((item) => item.cortesia) && !(await hasAccessPermission(auth, 'comercial.editar'))) {
+    throw forbidden('Seu perfil nao pode conceder cortesia.');
+  }
   try {
     const id = await transaction(async (client) => {
       const eventInput = await resolveEventPatient(client, auth, input);
@@ -666,6 +696,13 @@ export async function createEvent(auth: AuthContext, input: ScheduleEventInput) 
           patientName!,
           patientWhatsapp!,
         );
+        if (eventInput.alertaRetornoId) {
+          const linked = await client.query(`update odonto.alertas_retorno
+            set status='agendado',agenda_evento_id=$4,updated_by=$5
+            where id=$1 and empresa_id=$2 and paciente_id=$3 and status='pendente'`,
+          [eventInput.alertaRetornoId, auth.empresaId, eventInput.pacienteId, result.rows[0].id, auth.usuarioId]);
+          if (!linked.rowCount) throw conflict('Este alerta nao esta mais pendente para este paciente.');
+        }
       }
       await client.query(
         `insert into odonto.agenda_evento_status_historico (
@@ -698,9 +735,10 @@ export async function createEvent(auth: AuthContext, input: ScheduleEventInput) 
 export async function updateEvent(auth: AuthContext, id: string, input: ScheduleEventInput) {
   try {
     let rescheduled = false;
+    let professionalChanged = false;
     await transaction(async (client) => {
-      const existing = await client.query<{ inicio_em: string; fim_em: string; paciente_id: string | null; orcamento_id: string | null; observacoes_procedimentos: string | null }>(
-        'select inicio_em::text, fim_em::text, paciente_id, orcamento_id, observacoes_procedimentos from odonto.agenda_eventos where id = $1 and empresa_id = $2 limit 1 for update',
+      const existing = await client.query<{ inicio_em: string; fim_em: string; paciente_id: string | null; profissional_id: string | null; orcamento_id: string | null; observacoes_procedimentos: string | null }>(
+        'select inicio_em::text, fim_em::text, paciente_id, profissional_id, orcamento_id, observacoes_procedimentos from odonto.agenda_eventos where id = $1 and empresa_id = $2 limit 1 for update',
         [id, auth.empresaId],
       );
       if (!existing.rowCount) {
@@ -713,8 +751,12 @@ export async function updateEvent(auth: AuthContext, id: string, input: Schedule
       const notifications = notificationSettings(eventInput);
       const previous = existing.rows[0];
       if (previous.orcamento_id && previous.paciente_id !== (eventInput.pacienteId ?? null)) throw badRequest('Nao e permitido trocar o paciente de uma consulta vinculada a orcamento.');
+      const quoteId = previous.orcamento_id;
+      if (quoteId) await client.query('select id from odonto.orcamentos where id=$1 and empresa_id=$2 for update', [quoteId, auth.empresaId]);
+      const before = quoteId ? await readQuoteComposition(client, auth, quoteId) : [];
       rescheduled = new Date(previous.inicio_em).getTime() !== period.start.getTime()
         || new Date(previous.fim_em).getTime() !== period.end.getTime();
+      professionalChanged = previous.profissional_id !== (eventInput.profissionalId ?? null);
       const title = eventInput.tipo === 'consulta' ? patientName! : eventInput.titulo!;
       const procedureNotes = optionalText(eventInput.observacoesProcedimentos);
       const procedureNotesChanged = previous.observacoes_procedimentos !== (procedureNotes ?? null);
@@ -744,7 +786,23 @@ export async function updateEvent(auth: AuthContext, id: string, input: Schedule
       );
       await replaceProcedures(client, auth, id, eventInput.procedimentos);
       if (eventInput.tipo === 'consulta') {
+        if (professionalChanged) {
+          await noteAppointment(client, auth, id, 'A clinica alterou o profissional do atendimento.');
+        }
         await syncConsultationQuote(client, auth, id, eventInput, patientName!, patientWhatsapp!);
+        if (quoteId) {
+          const after = await readQuoteComposition(client, auth, quoteId);
+          if (JSON.stringify(before) !== JSON.stringify(after)) {
+            const courtesy = (items: typeof before) => items.filter((item) => item.cortesia)
+              .map(({ id, cortesia_justificativa }) => ({ id, cortesia_justificativa }));
+            if (JSON.stringify(courtesy(before)) !== JSON.stringify(courtesy(after))
+                && !(await hasAccessPermission(auth, 'comercial.editar'))) throw forbidden('Seu perfil nao pode alterar cortesias.');
+            await assertQuoteCompositionEditable(client, auth, quoteId);
+            await client.query(`insert into odonto.audit_logs (empresa_id,usuario_id,entidade,entidade_id,acao,payload)
+              values ($1,$2,'orcamento',$3,'composicao_alterada_na_agenda',$4::jsonb)`,
+            [auth.empresaId, auth.usuarioId, quoteId, JSON.stringify({ antes: before, depois: after, agendamentoId: id })]);
+          }
+        }
       } else {
         await client.query(
           'update odonto.agenda_eventos set orcamento_id = null where id = $1 and empresa_id = $2',
@@ -770,7 +828,7 @@ export async function updateEvent(auth: AuthContext, id: string, input: Schedule
       }
     });
     const event = await getEvent(auth, id);
-    if (rescheduled && event.tipo === 'consulta') {
+    if ((rescheduled || professionalChanged) && event.tipo === 'consulta') {
       await sendScheduleNotification(id, 'remarcacao_agendamento', auth.usuarioId);
     }
     return event;
@@ -838,9 +896,10 @@ export async function listReturnAlerts(auth: AuthContext, input: ReturnAlertQuer
       select ar.id, ar.paciente_id, ar.profissional_id, ar.motivo,
              ar.retornar_em::text as retornar_em, ar.observacoes,
              ar.status::text as status, ar.agenda_evento_id,
-             pac.nome as paciente_nome, p.nome as profissional_nome
+             pac.nome as paciente_nome, p.nome as profissional_nome, pc.celular as paciente_celular
         from odonto.alertas_retorno ar
         join odonto.pacientes pac on pac.id = ar.paciente_id and pac.empresa_id = ar.empresa_id
+        left join odonto.paciente_contatos pc on pc.paciente_id=pac.id
         left join odonto.profissionais p on p.id = ar.profissional_id and p.empresa_id = ar.empresa_id
        where ar.empresa_id = $1 and ar.status = $2
          and ($3::date is null or ar.retornar_em <= $3::date)
@@ -892,9 +951,10 @@ export async function createReturnAlert(auth: AuthContext, input: ReturnAlertInp
       select ar.id, ar.paciente_id, ar.profissional_id, ar.motivo,
              ar.retornar_em::text as retornar_em, ar.observacoes,
              ar.status::text as status, ar.agenda_evento_id,
-             pac.nome as paciente_nome, p.nome as profissional_nome
+             pac.nome as paciente_nome, p.nome as profissional_nome, pc.celular as paciente_celular
         from odonto.alertas_retorno ar
         join odonto.pacientes pac on pac.id = ar.paciente_id and pac.empresa_id = ar.empresa_id
+        left join odonto.paciente_contatos pc on pc.paciente_id=pac.id
         left join odonto.profissionais p on p.id = ar.profissional_id and p.empresa_id = ar.empresa_id
        where ar.id = $1 and ar.empresa_id = $2
        limit 1
@@ -909,15 +969,32 @@ export async function updateReturnAlertStatus(
   id: string,
   input: ReturnAlertStatusInput,
 ): Promise<void> {
-  const result = await query(
-    `
-      update odonto.alertas_retorno
-         set status = $3, agenda_evento_id = $4, updated_by = $5
-       where id = $1 and empresa_id = $2
-    `,
-    [id, auth.empresaId, input.status, input.agendaEventoId ?? null, auth.usuarioId],
-  );
-  if (!result.rowCount) {
-    throw notFound('Alerta de retorno nao encontrado.');
-  }
+  await transaction(async (client) => {
+    const { rows: [alert] } = await client.query<AlertRow>(
+      'select * from odonto.alertas_retorno where id=$1 and empresa_id=$2 for update', [id, auth.empresaId],
+    );
+    if (!alert) throw notFound('Alerta de retorno nao encontrado.');
+    if (alert.status === input.status) return;
+    if (['concluido', 'cancelado'].includes(alert.status)) throw conflict('Este alerta ja foi encerrado.');
+    const eventId = input.agendaEventoId ?? alert.agenda_evento_id;
+    const linked = eventId && (await client.query(
+      `select 1 from odonto.agenda_eventos where id=$1 and empresa_id=$2 and paciente_id=$3
+        and tipo='consulta' and status not in ('cancelado','faltou')`, [eventId, auth.empresaId, alert.paciente_id],
+    )).rowCount;
+    if (input.agendaEventoId && !linked) throw badRequest('Agendamento invalido para o paciente do alerta.');
+    if (input.status === 'agendado' && !linked) throw badRequest('Vincule um agendamento ao alerta.');
+    const closedWithoutBooking = ['concluido', 'cancelado'].includes(input.status) && !linked;
+    if (closedWithoutBooking && !input.justificativa) throw badRequest('Justifique o encerramento sem agendamento.');
+    await client.query(
+      'update odonto.alertas_retorno set status=$3, agenda_evento_id=$4, updated_by=$5 where id=$1 and empresa_id=$2',
+      [id, auth.empresaId, input.status, eventId, auth.usuarioId],
+    );
+    if (closedWithoutBooking) await client.query(
+      `insert into odonto.audit_logs (empresa_id, usuario_id, entidade, entidade_id, acao, payload)
+       values ($1,$2,'alerta_retorno',$3,'retorno_encerrado_sem_agendamento',$4::jsonb)`,
+      [auth.empresaId, auth.usuarioId, id, JSON.stringify({
+        pacienteId: alert.paciente_id, motivo: alert.motivo, justificativa: input.justificativa, status: input.status,
+      })],
+    );
+  });
 }

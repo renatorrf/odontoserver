@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { z } from 'zod';
+import { query } from '../../database/pool';
 import { asyncHandler } from '../../utils/async-handler';
 import {
   availabilityQuerySchema,
@@ -23,6 +25,16 @@ import {
 } from './schedule.service';
 
 const router = Router();
+
+router.get('/ausencias', asyncHandler(async (req, res) => {
+  const { data } = z.object({ data: z.string().date() }).parse(req.query);
+  const result = await query<{ profissional_id: string }>(`
+    select distinct profissional_id from odonto.agenda_eventos
+     where empresa_id=$1 and ausencia_profissional and status<>'cancelado'
+       and inicio_em < (($2::date+1)::timestamp at time zone 'America/Sao_Paulo')
+       and fim_em > ($2::date::timestamp at time zone 'America/Sao_Paulo')`, [req.auth!.empresaId,data]);
+  res.json({ profissionais: result.rows.map((row) => row.profissional_id) });
+}));
 
 router.get('/disponibilidade', asyncHandler(async (req, res) => {
   const input = availabilityQuerySchema.parse(req.query);

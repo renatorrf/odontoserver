@@ -16,6 +16,7 @@ const strategic_dashboard_service_1 = require("./strategic-dashboard.service");
 const orthodontics_service_1 = require("./orthodontics.service");
 const receivables_schemas_1 = require("./receivables.schemas");
 const receivables_service_1 = require("./receivables.service");
+const boleto_service_1 = require("./boleto.service");
 const cash_reconciliation_schemas_1 = require("./cash-reconciliation.schemas");
 const cash_service_1 = require("./cash.service");
 const reconciliation_service_1 = require("./reconciliation.service");
@@ -50,6 +51,11 @@ router.post('/conciliacao/movimentos/:id/desfazer', (0, permissions_1.requirePer
 }));
 router.get('/contas-receber', (0, permissions_1.requirePermission)('menu.contas_receber'), (0, async_handler_1.asyncHandler)(async (req, res) => {
     res.json({ success: true, ...(await (0, receivables_service_1.listReceivables)(req.auth, receivables_schemas_1.receivablesQuerySchema.parse(req.query))) });
+}));
+router.post('/orcamentos/:id/parcelas-boleto', (0, permissions_1.requirePermission)('financeiro.recebimentos.registrar'), (0, async_handler_1.asyncHandler)(async (req, res) => {
+    const { id } = receivables_schemas_1.quoteReceiptParamsSchema.parse(req.params);
+    await (0, boleto_service_1.generateBoletoPlan)(req.auth, id, boleto_service_1.boletoPlanSchema.parse(req.body));
+    res.status(201).json({ success: true, message: 'Parcelas de boleto geradas. Nenhum recebimento foi registrado.' });
 }));
 router.post('/orcamentos/:id/recebimentos', (0, permissions_1.requirePermission)('financeiro.recebimentos.registrar'), (0, async_handler_1.asyncHandler)(async (req, res) => {
     const { id } = receivables_schemas_1.quoteReceiptParamsSchema.parse(req.params);

@@ -10,6 +10,7 @@ import { createOrLinkMinimalPatient } from '../patients/patient.service';
 import { validateProfessionalSlot } from '../schedule/availability.service';
 import { sendScheduleNotification } from '../schedule/schedule-notification.service';
 import { getEvent } from '../schedule/schedule.service';
+import { syncUnpaidQuoteTitle, assertQuoteCompositionEditable, readQuoteComposition } from '../finance/quote-titles';
 import { QuoteListQuery, QuotePayload, QuoteScheduleInput, QuoteSendInput, QuoteStatusInput } from './commercial.schemas';
 
 type NotificationStatus = 'pendente' | 'enviada' | 'falhou';
@@ -104,7 +105,9 @@ function quoteSelect(): string {
              where fl.empresa_id = o.empresa_id and fl.orcamento_id = o.id and pg.estornado_em is null), 0)::text as descontos_recebimentos
            ,coalesce((select sum(pg.acrescimo) from odonto.paciente_financeiro_lancamentos fl
              join odonto.paciente_financeiro_pagamentos pg on pg.lancamento_id = fl.id and pg.empresa_id = fl.empresa_id
-             where fl.empresa_id = o.empresa_id and fl.orcamento_id = o.id and pg.estornado_em is null), 0)::text as acrescimos
+             where fl.empresa_id = o.empresa_id and fl.orcamento_id = o.id and pg.estornado_em is null), 0)
+             + coalesce((select sum(fl.boleto_juros) from odonto.paciente_financeiro_lancamentos fl
+               where fl.empresa_id=o.empresa_id and fl.orcamento_id=o.id and fl.status<>'cancelado'),0) as acrescimos
            ,(select ae.id from odonto.agenda_eventos ae
               where ae.empresa_id = o.empresa_id and ae.orcamento_id = o.id and ae.status <> 'cancelado'
               order by ae.created_at desc limit 1) as agenda_evento_id
@@ -308,8 +311,20 @@ export async function getQuote(auth: AuthContext, quoteId: string) {
      where a.empresa_id = $1::uuid and ((a.entidade = 'orcamento' and a.entidade_id = $2::uuid)
        or a.payload->>'orcamentoId' = $2::uuid::text)
      order by a.created_at desc limit 100`, [auth.empresaId, quoteId]);
+  const installments = await query<{ id: string; parcela: number; vencimento: string; valor: number; juros: number; saldo: number; status: string }>(
+    `select f.id, f.numero_parcela as parcela, f.vencimento::text, f.valor::float8, f.boleto_juros::float8 as juros,
+            greatest(f.valor-coalesce(p.pago,0),0)::float8 as saldo, f.status::text
+      from odonto.paciente_financeiro_lancamentos f
+      left join lateral (
+        select sum(pg.valor+pg.desconto-pg.acrescimo) as pago from odonto.paciente_financeiro_pagamentos pg
+         where pg.empresa_id=f.empresa_id and pg.lancamento_id=f.id and pg.estornado_em is null
+      ) p on true
+      where f.empresa_id=$1 and f.orcamento_id=$2 and f.boleto_operacao_id is not null and f.status<>'cancelado'
+      order by f.numero_parcela`, [auth.empresaId, quoteId],
+  );
   return {
     ...mapQuote(row),
+    parcelasBoleto: installments.rows,
     itens: await Promise.all(items.rows.map(async (item) => ({
       dentes: await readTeeth({query},auth,'orcamento_item_id',item.id),
       extracao: item.extracao, formaCobranca:item.forma_cobranca,
@@ -375,21 +390,17 @@ export async function createQuote(auth: AuthContext, input: QuotePayload) {
 
 export async function updateQuote(auth: AuthContext, quoteId: string, input: QuotePayload) {
   await transaction(async (client) => {
-    const current = await client.query<{ status: string; paciente_id: string | null }>('select status::text, paciente_id from odonto.orcamentos where id = $1 and empresa_id = $2 for update', [quoteId, auth.empresaId]);
+    const current = await client.query<{ status: string; paciente_id: string | null; desconto_valor: string }>('select status::text, paciente_id, desconto_valor::text from odonto.orcamentos where id = $1 and empresa_id = $2 for update', [quoteId, auth.empresaId]);
     if (!current.rowCount) {
       throw notFound('Orcamento nao encontrado.');
     }
-    if (input.itens.some((item) => item.cortesia)) {
-      const payments = await client.query(`select 1 from odonto.paciente_financeiro_lancamentos fl
-        join odonto.paciente_financeiro_pagamentos pg on pg.lancamento_id = fl.id
-        where fl.empresa_id = $1 and fl.orcamento_id = $2 and pg.estornado_em is null limit 1`, [auth.empresaId, quoteId]);
-      if (payments.rowCount) throw badRequest('Estorne ou ajuste os recebimentos antes de transformar procedimento em cortesia.');
-    }
+    const before = await readQuoteComposition(client, auth, quoteId);
     if (current.rows[0].paciente_id !== (input.pacienteId ?? null)) {
       const linked = await client.query('select 1 from odonto.agenda_eventos where empresa_id=$1 and orcamento_id=$2 limit 1', [auth.empresaId,quoteId]);
       if (linked.rowCount || ['concluido','em_execucao'].includes(current.rows[0].status)) throw conflict('Nao e permitido trocar o paciente de um orcamento vinculado ao atendimento.');
     }
     const items = await validateQuote(auth, input, client);
+    if (Number(current.rows[0].desconto_valor) !== input.descontoValor) await assertQuoteCompositionEditable(client, auth, quoteId);
     await client.query(
       `
         update odonto.orcamentos
@@ -407,10 +418,17 @@ export async function updateQuote(auth: AuthContext, quoteId: string, input: Quo
         input.descontoJustificativa ?? null, input.observacoes ?? null, input.motivoNaoAprovacao ?? null, auth.usuarioId],
     );
     await replaceItems(client, auth, quoteId, input.pacienteId ?? null, items);
+    const after = await readQuoteComposition(client, auth, quoteId);
+    const compositionChanged = JSON.stringify(before) !== JSON.stringify(after);
+    if (compositionChanged) await assertQuoteCompositionEditable(client, auth, quoteId);
+    if (['aprovado', 'em_execucao'].includes(input.status)) {
+      await syncUnpaidQuoteTitle(client, auth, quoteId, input.validade ?? new Date().toISOString().slice(0, 10), 'orcamento');
+    }
     await client.query(`insert into odonto.audit_logs (empresa_id, usuario_id, entidade, entidade_id, acao, payload)
       values ($1,$2,'orcamento',$3,'orcamento_alterado',$4::jsonb)`, [auth.empresaId, auth.usuarioId, quoteId,
       JSON.stringify({ perfil: auth.perfil, pacienteId: input.pacienteId ?? null, origem: input.origem,
-        statusAnterior: current.rows[0].status, statusNovo: input.status })]);
+        statusAnterior: current.rows[0].status, statusNovo: input.status,
+        ...(compositionChanged ? { antes: before, depois: after } : {}) })]);
     if (input.descontoValor > 0 || items.some((item) => item.cortesia || item.descontoValor > 0)) await client.query(
       `insert into odonto.audit_logs (empresa_id, usuario_id, entidade, entidade_id, acao, payload)
        values ($1,$2,'orcamento',$3,'beneficio_alterado',$4::jsonb)`, [auth.empresaId, auth.usuarioId, quoteId,
@@ -655,6 +673,7 @@ export async function approveAndScheduleQuote(auth: AuthContext, quoteId: string
           where id = $1 and empresa_id = $2`,
         [quoteId, auth.empresaId, patient.id, input.profissionalId, auth.usuarioId],
       );
+      await syncUnpaidQuoteTitle(client, auth, quoteId, input.inicioEm.slice(0, 10), 'orcamento');
       return { eventId, patient };
     });
 

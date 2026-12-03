@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { z } from 'zod';
+import { getProfessionalPortalLink, setProfessionalPortalLink } from '../professional-portal/portal-link.service';
 import { asyncHandler } from '../../utils/async-handler';
 import {
   commissionSchema,
@@ -16,6 +18,18 @@ import {
 } from './professional.service';
 
 const router = Router();
+
+router.get('/:id/portal', asyncHandler(async (req, res) => {
+  const { id } = professionalIdParamSchema.parse(req.params);
+  res.json(await getProfessionalPortalLink(req.auth!, id));
+}));
+
+router.put('/:id/portal', asyncHandler(async (req, res) => {
+  const { id } = professionalIdParamSchema.parse(req.params);
+  const { usuarioId } = z.object({ usuarioId: z.string().uuid().nullable() }).parse(req.body);
+  await setProfessionalPortalLink(req.auth!, id, usuarioId);
+  res.status(204).end();
+}));
 
 router.get(
   '/',

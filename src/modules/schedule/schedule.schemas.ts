@@ -48,6 +48,7 @@ export const scheduleEventSchema = z
     profissionalId: optionalUuid,
     pacienteId: optionalUuid,
     pacientePreCadastro: patientPreRegistrationSchema.optional(),
+    alertaRetornoId: optionalUuid.optional(),
     titulo: optionalText,
     categoria: optionalText,
     observacoes: optionalText,
@@ -69,11 +70,19 @@ export const scheduleEventSchema = z
         justificativaDentes: z.string().trim().max(1000).nullable().optional(),
         catalogoProcedimentoId: z.string().uuid(),
         quantidade: z.coerce.number().int().min(1).max(99).default(1),
+        cortesia: z.boolean().optional(),
+        cortesiaJustificativa: z.string().trim().max(1000).nullable().optional(),
       }))
       .max(20)
       .default([]),
   })
   .superRefine((value, context) => {
+    value.procedimentos.forEach((item, index) => {
+      if (item.cortesia && !item.cortesiaJustificativa) context.addIssue({
+        code: z.ZodIssueCode.custom, path: ['procedimentos', index, 'cortesiaJustificativa'],
+        message: 'Justifique a cortesia.',
+      });
+    });
     if (new Date(value.inicioEm).getTime() >= new Date(value.fimEm).getTime()) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ['fimEm'], message: 'Horario final invalido.' });
     }
@@ -152,6 +161,7 @@ export const returnAlertQuerySchema = z.object({
 export const returnAlertStatusSchema = z.object({
   status: z.enum(['pendente', 'agendado', 'concluido', 'cancelado']),
   agendaEventoId: optionalUuid,
+  justificativa: z.string().trim().min(3).max(1000).optional(),
 });
 
 export type ScheduleQuery = z.infer<typeof scheduleQuerySchema>;

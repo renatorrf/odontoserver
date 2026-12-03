@@ -21,6 +21,8 @@ const projection_routes_1 = __importDefault(require("./modules/projection/projec
 const schedule_routes_1 = __importDefault(require("./modules/schedule/schedule.routes"));
 const settings_routes_1 = __importDefault(require("./modules/settings/settings.routes"));
 const access_routes_1 = __importDefault(require("./modules/access/access.routes"));
+const portal_routes_1 = __importDefault(require("./modules/professional-portal/portal.routes"));
+const push_routes_1 = __importDefault(require("./modules/portal-push/push.routes"));
 const permissions_1 = require("./middlewares/permissions");
 const http_error_1 = require("./utils/http-error");
 exports.app = (0, express_1.default)();
@@ -46,6 +48,8 @@ exports.app.use('/api/comercial', auth_1.authenticate, (0, permissions_1.require
 exports.app.use('/api/configuracoes', auth_1.authenticate, (0, permissions_1.requirePermission)('menu.configuracoes'), (0, permissions_1.requireWritePermission)('configuracoes.integracoes.editar'), settings_routes_1.default);
 exports.app.use('/api/acessos', auth_1.authenticate, access_routes_1.default);
 exports.app.use('/api/cliente', auth_1.authenticate, (0, auth_1.requirePerfil)(['paciente']), client_routes_1.default);
+exports.app.use('/api/portal-profissional', auth_1.authenticate, (0, auth_1.requirePerfil)(['dentista']), portal_routes_1.default);
+exports.app.use('/api/portal-push', auth_1.authenticate, (0, auth_1.requirePerfil)(['paciente', 'dentista']), push_routes_1.default);
 exports.app.use((_req, res) => {
     res.status(404).json({
         success: false,
