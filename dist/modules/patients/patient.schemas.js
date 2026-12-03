@@ -4,8 +4,8 @@ exports.patientIdParamSchema = exports.patientListQuerySchema = exports.createPa
 const zod_1 = require("zod");
 const br_validation_1 = require("../../utils/br-validation");
 const optionalText = zod_1.z.preprocess((value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value), zod_1.z.string().trim().optional());
-const optionalDate = zod_1.z.preprocess((value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value), zod_1.z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional());
-const optionalCpf = zod_1.z.preprocess((value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value), zod_1.z.string().trim().refine(br_validation_1.isValidCpf, 'CPF invalido.').optional());
+const optionalDate = zod_1.z.preprocess((value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value), zod_1.z.string().date('Informe uma data válida.').optional());
+const optionalCpf = zod_1.z.preprocess((value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value), zod_1.z.string().trim().refine(br_validation_1.isValidCpf, 'Informe um CPF válido com 11 dígitos.').optional());
 const requiredWhatsapp = zod_1.z.string({ required_error: 'Informe o WhatsApp.' })
     .trim()
     .min(1, 'Informe o WhatsApp.')

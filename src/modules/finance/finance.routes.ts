@@ -41,7 +41,7 @@ import {
 import { getStrategicDashboard, listStrategicCategoryProcedures } from './strategic-dashboard.service';
 import { listOrthodonticFollowUps } from './orthodontics.service';
 import { paymentReversalParamsSchema, paymentReversalSchema, quoteReceiptParamsSchema, quoteReceiptSchema, receivablesQuerySchema } from './receivables.schemas';
-import { listReceivables, receiveQuote, reversePayment } from './receivables.service';
+import { listQuoteReceipts, listReceivables, receiveQuote, reversePayment } from './receivables.service';
 import { boletoPlanSchema, generateBoletoPlan } from './boleto.service';
 import {
   cashQuerySchema,
@@ -91,6 +91,11 @@ router.post('/conciliacao/movimentos/:id/desfazer', requirePermission('financeir
 
 router.get('/contas-receber', requirePermission('menu.contas_receber'), asyncHandler(async (req, res) => {
   res.json({ success: true, ...(await listReceivables(req.auth!, receivablesQuerySchema.parse(req.query))) });
+}));
+
+router.get('/contas-receber/:id/historico', requirePermission('menu.contas_receber'), asyncHandler(async (req, res) => {
+  const { id } = quoteReceiptParamsSchema.parse(req.params);
+  res.json({ success: true, ...(await listQuoteReceipts(req.auth!, id)) });
 }));
 
 router.post('/orcamentos/:id/parcelas-boleto', requirePermission('financeiro.recebimentos.registrar'), asyncHandler(async (req, res) => {

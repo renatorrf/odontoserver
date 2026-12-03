@@ -14,7 +14,7 @@ import {
   ScheduleEventStatusInput,
   ScheduleQuery,
 } from './schedule.schemas';
-import { validateProfessionalSlot } from './availability.service';
+import { assertBookablePeriod, validateProfessionalSlot } from './availability.service';
 import { sendScheduleNotification } from './schedule-notification.service';
 import { scheduleStatusTransitions, ScheduleStatus } from './schedule-status';
 import { anamnesisAlertLabels } from '../patients/anamnesis.config';
@@ -172,11 +172,21 @@ function notificationSettings(input: ScheduleEventInput) {
   return { app, whatsapp, enabled: input.tipo === 'consulta' && (app || whatsapp) };
 }
 
+interface ExistingPeriod {
+  id: string;
+  inicio_em: string;
+  fim_em: string;
+  dia_inteiro: boolean;
+  profissional_id: string | null;
+  paciente_id: string | null;
+  tipo: string;
+}
+
 async function resolveEventPeriod(
   client: PoolClient,
   auth: AuthContext,
   input: ScheduleEventInput,
-  ignoreEventId?: string,
+  existing?: ExistingPeriod,
 ): Promise<{ start: Date; end: Date }> {
   const start = new Date(input.inicioEm);
   let end = new Date(input.fimEm);
@@ -202,13 +212,18 @@ async function resolveEventPeriod(
     );
     end = new Date(start.getTime() + duration * 60_000);
   }
+  const unchanged = existing && Date.parse(existing.inicio_em) === +start && Date.parse(existing.fim_em) === +end
+    && existing.dia_inteiro === input.diaInteiro && existing.tipo === input.tipo
+    && existing.profissional_id === (input.profissionalId ?? null) && existing.paciente_id === (input.pacienteId ?? null);
+  if (unchanged && +start < Date.now()) return { start, end };
+  assertBookablePeriod(start, end, input.diaInteiro);
   if (input.profissionalId) {
     await validateProfessionalSlot(client, auth, {
       profissionalId: input.profissionalId,
       inicioEm: start,
       fimEm: end,
       diaInteiro: input.diaInteiro,
-      ignorarEventoId: ignoreEventId,
+      ignorarEventoId: existing?.id,
     });
   }
   return { start, end };
@@ -737,8 +752,8 @@ export async function updateEvent(auth: AuthContext, id: string, input: Schedule
     let rescheduled = false;
     let professionalChanged = false;
     await transaction(async (client) => {
-      const existing = await client.query<{ inicio_em: string; fim_em: string; paciente_id: string | null; profissional_id: string | null; orcamento_id: string | null; observacoes_procedimentos: string | null }>(
-        'select inicio_em::text, fim_em::text, paciente_id, profissional_id, orcamento_id, observacoes_procedimentos from odonto.agenda_eventos where id = $1 and empresa_id = $2 limit 1 for update',
+      const existing = await client.query<ExistingPeriod & { orcamento_id: string | null; observacoes_procedimentos: string | null }>(
+        'select id, inicio_em::text, fim_em::text, dia_inteiro, tipo::text, paciente_id, profissional_id, orcamento_id, observacoes_procedimentos from odonto.agenda_eventos where id = $1 and empresa_id = $2 limit 1 for update',
         [id, auth.empresaId],
       );
       if (!existing.rowCount) {
@@ -747,9 +762,9 @@ export async function updateEvent(auth: AuthContext, id: string, input: Schedule
 
       const eventInput = await resolveEventPatient(client, auth, input);
       const { patientName, patientWhatsapp } = await validateReferences(client, auth, eventInput);
-      const period = await resolveEventPeriod(client, auth, eventInput, id);
-      const notifications = notificationSettings(eventInput);
       const previous = existing.rows[0];
+      const period = await resolveEventPeriod(client, auth, eventInput, previous);
+      const notifications = notificationSettings(eventInput);
       if (previous.orcamento_id && previous.paciente_id !== (eventInput.pacienteId ?? null)) throw badRequest('Nao e permitido trocar o paciente de uma consulta vinculada a orcamento.');
       const quoteId = previous.orcamento_id;
       if (quoteId) await client.query('select id from odonto.orcamentos where id=$1 and empresa_id=$2 for update', [quoteId, auth.empresaId]);

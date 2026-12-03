@@ -27,6 +27,24 @@ interface ReceivableRow {
   status: string;
 }
 
+export async function listQuoteReceipts(auth: AuthContext, quoteId: string) {
+  const result = await query<{
+    id: string; valor: string; forma: string; data: string; banco: string | null; referencia: string | null;
+    parcela: number; totalParcelas: number; estornadoEm: string | null; motivoEstorno: string | null; responsavel: string | null;
+  }>(`
+    select p.id,p.valor::text,p.forma_pagamento::text as forma,p.pago_em as data,
+           b.nome as banco,p.referencia,f.numero_parcela as parcela,f.total_parcelas as "totalParcelas",
+           p.estornado_em as "estornadoEm",p.justificativa_estorno as "motivoEstorno",u.nome as responsavel
+      from odonto.paciente_financeiro_lancamentos f
+      join odonto.paciente_financeiro_pagamentos p on p.empresa_id=f.empresa_id and p.lancamento_id=f.id
+      left join odonto.bancos b on b.empresa_id=p.empresa_id and b.id=p.banco_id
+      left join odonto.usuarios u on u.id=p.created_by
+     where f.empresa_id=$1 and f.orcamento_id=$2
+     order by p.pago_em desc,p.id desc limit 101`, [auth.empresaId,quoteId]);
+  return { lancamentos: result.rows.slice(0,100).map(row => ({...row, valor:Number(row.valor)})),
+    temMais: result.rows.length > 100 };
+}
+
 const baseSql = `
   with quote_values as (
     select o.id, o.empresa_id, o.paciente_id, o.nome_contato, o.whatsapp, o.origem::text,

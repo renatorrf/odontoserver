@@ -9,16 +9,16 @@ import { queueAppointmentPush } from '../portal-push/push.service';
 
 interface ClientAppointmentRow {
   id: string;
-  inicio_em: string;
-  fim_em: string;
+  inicio_em: Date;
+  fim_em: Date;
   status: 'agendado' | 'confirmado' | 'atrasado';
   profissional_id: string;
   profissional_nome: string;
   profissional_cor: string | null;
   retorno_ortodontico: boolean;
-  paciente_confirmou_em: string | null;
+  paciente_confirmou_em: Date | null;
   profissional_atraso_minutos: number | null;
-  solicitacao_troca_em: string | null;
+  solicitacao_troca_em: Date | null;
   versao_horario: number;
   proposta: { id: string; inicioEm: string; fimEm: string } | null;
   procedimentos: Array<{ descricao: string }>;
@@ -33,16 +33,16 @@ function assertPatient(auth: AuthContext): asserts auth is AuthContext & { pacie
 function mapClientAppointment(row: ClientAppointmentRow) {
   return {
     id: row.id,
-    inicioEm: row.inicio_em,
-    fimEm: row.fim_em,
+    inicioEm: row.inicio_em.toISOString(),
+    fimEm: row.fim_em.toISOString(),
     status: row.status,
     profissionalId: row.profissional_id,
     profissionalNome: row.profissional_nome,
     profissionalCor: row.profissional_cor,
     retornoOrtodontico: row.retorno_ortodontico,
-    confirmacaoNecessaria: !row.paciente_confirmou_em && Date.parse(row.fim_em) >= Date.now(),
+    confirmacaoNecessaria: !row.paciente_confirmou_em && row.fim_em.getTime() >= Date.now(),
     podeRemarcar: row.retorno_ortodontico && !row.proposta && row.status !== 'atrasado',
-    pacienteConfirmouEm: row.paciente_confirmou_em,
+    pacienteConfirmouEm: row.paciente_confirmou_em?.toISOString() ?? null,
     atrasoMinutos: row.profissional_atraso_minutos,
     trocaSolicitada: Boolean(row.solicitacao_troca_em),
     versaoHorario: row.versao_horario,
@@ -66,7 +66,7 @@ async function findClientAppointment(
     );
   }
   const result = await runQuery(
-    `select ae.id, ae.inicio_em::text, ae.fim_em::text, ae.status::text,
+    `select ae.id, ae.inicio_em, ae.fim_em, ae.status::text,
             ae.profissional_id, p.nome as profissional_nome, p.cor_agenda as profissional_cor,
             ae.retorno_ortodontico, ae.paciente_confirmou_em, ae.profissional_atraso_minutos,
             ae.solicitacao_troca_em, ae.versao_horario, pr.proposta,
@@ -153,20 +153,40 @@ export async function listClientProcedures(auth: AuthContext) {
     throw forbidden();
   }
 
-  const result = await query(
+  const result = await query<{
+    id: string;
+    data_procedimento: string;
+    descricao: string;
+    dente: string | null;
+    profissional_nome: string | null;
+    valor: string | null;
+    observacoes: string | null;
+  }>(
     `
-      select
-        id,
-        data_procedimento,
-        descricao,
-        dente,
-        profissional_nome,
-        valor,
-        observacoes
-      from odonto.procedimentos_realizados
-      where empresa_id = $1
-        and paciente_id = $2
-      order by data_procedimento desc, created_at desc
+      with historico as (
+        select pr.id, pr.data_procedimento, pr.descricao, pr.dente,
+               coalesce(p.nome, pr.profissional_nome) as profissional_nome, pr.valor, pr.observacoes,
+               coalesce(pr.realizado_em, pr.created_at) as registrado_em
+          from odonto.procedimentos_realizados pr
+          left join odonto.profissionais p on p.id = pr.profissional_id and p.empresa_id = pr.empresa_id
+         where pr.empresa_id = $1 and pr.paciente_id = $2
+        union all
+        select aep.id, (coalesce(ae.fim_atendimento_em, ae.inicio_em) at time zone 'America/Sao_Paulo')::date,
+               aep.descricao, null::text, p.nome, aep.valor, null::text, coalesce(ae.fim_atendimento_em, ae.inicio_em)
+          from odonto.agenda_evento_procedimentos aep
+          join odonto.agenda_eventos ae on ae.id = aep.agenda_evento_id and ae.empresa_id = aep.empresa_id
+          left join odonto.profissionais p on p.id = ae.profissional_id and p.empresa_id = ae.empresa_id
+         where ae.empresa_id = $1 and ae.paciente_id = $2 and ae.tipo = 'consulta'
+           and ae.status in ('atendido', 'concluido') and aep.status not in ('cancelado', 'suspenso')
+           and not exists (
+             select 1 from odonto.procedimentos_realizados pr
+              where pr.empresa_id = ae.empresa_id and pr.paciente_id = ae.paciente_id and pr.agenda_item_id = aep.id
+           )
+      )
+      select id, to_char(h.data_procedimento, 'YYYY-MM-DD') as data_procedimento, descricao, dente,
+             profissional_nome, valor, observacoes
+        from historico h
+       order by h.data_procedimento desc, registrado_em desc, id
     `,
     [auth.empresaId, auth.pacienteId],
   );
@@ -235,7 +255,7 @@ export async function confirmClientAppointment(auth: AuthContext, id: string, ve
     if ((version != null && appointment.versao_horario !== version) || (version == null && appointment.versao_horario > 1)) {
       throw conflict('A consulta mudou. Atualize a pagina antes de confirmar.');
     }
-    if (Date.parse(appointment.fim_em) < Date.now()) throw conflict('O horario da consulta ja terminou.');
+    if (appointment.fim_em.getTime() < Date.now()) throw conflict('O horario da consulta ja terminou.');
     if (appointment.paciente_confirmou_em) return;
     await noteAppointment(client,auth,id,'Presença confirmada pelo paciente via app.',
       appointment.status === 'agendado' ? 'confirmado' : undefined);
@@ -247,7 +267,7 @@ export async function confirmClientAppointment(auth: AuthContext, id: string, ve
         where id = $1 and empresa_id = $2 and paciente_id = $3`,
       [id, auth.empresaId, auth.pacienteId, auth.usuarioId],
     );
-    await queueAppointmentPush(client,id,'dentista','Um paciente confirmou presença. Consulte sua agenda.',appointment.fim_em);
+    await queueAppointmentPush(client,id,'dentista','Um paciente confirmou presença. Consulte sua agenda.',appointment.fim_em.toISOString());
     await client.query(
       `insert into odonto.notificacoes (
          empresa_id, paciente_id, agenda_evento_id, canal, tipo, titulo, mensagem,
@@ -276,7 +296,7 @@ export async function listClientAppointmentAvailability(
   }
   const durationMinutes = Math.max(
     5,
-    Math.round((new Date(appointment.fim_em).getTime() - new Date(appointment.inicio_em).getTime()) / 60_000),
+    Math.round((appointment.fim_em.getTime() - appointment.inicio_em.getTime()) / 60_000),
   );
   return listProfessionalAvailability(auth, {
     profissionalId: appointment.profissional_id,
@@ -303,8 +323,7 @@ export async function rescheduleClientAppointment(auth: AuthContext, id: string,
     if (!appointment.retorno_ortodontico || appointment.proposta) {
       throw badRequest('Este agendamento nao permite remarcacao pelo portal.');
     }
-    const durationMilliseconds = new Date(appointment.fim_em).getTime()
-      - new Date(appointment.inicio_em).getTime();
+    const durationMilliseconds = appointment.fim_em.getTime() - appointment.inicio_em.getTime();
     const end = new Date(start.getTime() + durationMilliseconds);
     await validateProfessionalSlot(client, auth, {
       profissionalId: appointment.profissional_id,

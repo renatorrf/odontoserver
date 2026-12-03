@@ -117,7 +117,7 @@ app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     res.status(400).json({
       success: false,
       message: firstIssue?.message || 'Dados invalidos.',
-      details: error.flatten(),
+      details: { ...error.flatten(), fields: error.issues.map(({ path, message }) => ({ path: path.join('.'), message })) },
     });
     return;
   }

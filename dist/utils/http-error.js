@@ -25,8 +25,8 @@ function unauthorized(message = 'Acesso nao autorizado.') {
 function forbidden(message = 'Operacao nao permitida.') {
     return new HttpError(403, message);
 }
-function conflict(message) {
-    return new HttpError(409, message);
+function conflict(message, details) {
+    return new HttpError(409, message, details);
 }
 function notFound(message = 'Registro nao encontrado.') {
     return new HttpError(404, message);

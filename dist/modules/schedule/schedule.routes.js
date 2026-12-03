@@ -21,6 +21,16 @@ router.get('/disponibilidade', (0, async_handler_1.asyncHandler)(async (req, res
     const input = schedule_schemas_1.availabilityQuerySchema.parse(req.query);
     res.json({ success: true, disponibilidade: await (0, availability_service_1.listProfessionalAvailability)(req.auth, input) });
 }));
+router.get('/disponibilidade/intervalo', (0, async_handler_1.asyncHandler)(async (req, res) => {
+    const timestamp = zod_1.z.string().datetime({ offset: true });
+    const input = zod_1.z.object({ inicioEm: timestamp, fimEm: timestamp, diaInteiro: zod_1.z.enum(['true', 'false']).default('false'),
+        ignorarEventoId: zod_1.z.string().uuid().optional() }).parse(req.query);
+    const profissionais = await (0, availability_service_1.listProfessionalsForInterval)(req.auth, {
+        inicioEm: new Date(input.inicioEm), fimEm: new Date(input.fimEm),
+        diaInteiro: input.diaInteiro === 'true', ignorarEventoId: input.ignorarEventoId,
+    });
+    res.json({ success: true, profissionais });
+}));
 router.get('/eventos', (0, async_handler_1.asyncHandler)(async (req, res) => {
     const input = schedule_schemas_1.scheduleQuerySchema.parse(req.query);
     res.json({ success: true, eventos: await (0, schedule_service_1.listEvents)(req.auth, input) });

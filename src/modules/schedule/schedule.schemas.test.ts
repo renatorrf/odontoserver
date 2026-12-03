@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { scheduleEventSchema } from './schedule.schemas';
+import { assertBookablePeriod } from './availability.service';
 
 const validEvent = {
   tipo: 'consulta' as const,
@@ -43,4 +44,19 @@ test('rejects a pre-registration with invalid WhatsApp', () => {
     pacientePreCadastro: { nome: 'Ana Souza', whatsapp: '1234' },
   });
   assert.equal(result.success, false);
+});
+
+test('rejects a past start even when the appointment would end in the future', () => {
+  const start = new Date(validEvent.inicioEm);
+  const end = new Date(validEvent.fimEm);
+  assert.throws(() => assertBookablePeriod(start, end, false, +start + 1), /já passado/);
+  assert.doesNotThrow(() => assertBookablePeriod(start, end, false, +start - 1));
+});
+
+test('all-day bookings must span one full clinic day', () => {
+  const start = new Date('2026-11-16T00:00:00-03:00');
+  const end = new Date('2026-11-17T00:00:00-03:00');
+  assert.doesNotThrow(() => assertBookablePeriod(start, end, true, +start - 1));
+  assert.throws(() => assertBookablePeriod(start, new Date(+end - 1), true, +start - 1), /data completa/);
+  assert.throws(() => assertBookablePeriod(new Date(+start + 3600_000), new Date(+end + 3600_000), true, +start - 1), /data completa/);
 });

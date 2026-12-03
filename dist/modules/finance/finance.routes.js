@@ -52,6 +52,10 @@ router.post('/conciliacao/movimentos/:id/desfazer', (0, permissions_1.requirePer
 router.get('/contas-receber', (0, permissions_1.requirePermission)('menu.contas_receber'), (0, async_handler_1.asyncHandler)(async (req, res) => {
     res.json({ success: true, ...(await (0, receivables_service_1.listReceivables)(req.auth, receivables_schemas_1.receivablesQuerySchema.parse(req.query))) });
 }));
+router.get('/contas-receber/:id/historico', (0, permissions_1.requirePermission)('menu.contas_receber'), (0, async_handler_1.asyncHandler)(async (req, res) => {
+    const { id } = receivables_schemas_1.quoteReceiptParamsSchema.parse(req.params);
+    res.json({ success: true, ...(await (0, receivables_service_1.listQuoteReceipts)(req.auth, id)) });
+}));
 router.post('/orcamentos/:id/parcelas-boleto', (0, permissions_1.requirePermission)('financeiro.recebimentos.registrar'), (0, async_handler_1.asyncHandler)(async (req, res) => {
     const { id } = receivables_schemas_1.quoteReceiptParamsSchema.parse(req.params);
     await (0, boleto_service_1.generateBoletoPlan)(req.auth, id, boleto_service_1.boletoPlanSchema.parse(req.body));

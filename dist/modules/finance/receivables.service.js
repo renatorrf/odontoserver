@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.listQuoteReceipts = listQuoteReceipts;
 exports.listReceivables = listReceivables;
 exports.receiveQuote = receiveQuote;
 exports.reversePayment = reversePayment;
@@ -9,6 +10,20 @@ const access_control_service_1 = require("../access/access-control.service");
 const approval_request_service_1 = require("../access/approval-request.service");
 const financial_approval_1 = require("../access/financial-approval");
 const receivables_calculator_1 = require("./receivables.calculator");
+async function listQuoteReceipts(auth, quoteId) {
+    const result = await (0, pool_1.query)(`
+    select p.id,p.valor::text,p.forma_pagamento::text as forma,p.pago_em as data,
+           b.nome as banco,p.referencia,f.numero_parcela as parcela,f.total_parcelas as "totalParcelas",
+           p.estornado_em as "estornadoEm",p.justificativa_estorno as "motivoEstorno",u.nome as responsavel
+      from odonto.paciente_financeiro_lancamentos f
+      join odonto.paciente_financeiro_pagamentos p on p.empresa_id=f.empresa_id and p.lancamento_id=f.id
+      left join odonto.bancos b on b.empresa_id=p.empresa_id and b.id=p.banco_id
+      left join odonto.usuarios u on u.id=p.created_by
+     where f.empresa_id=$1 and f.orcamento_id=$2
+     order by p.pago_em desc,p.id desc limit 101`, [auth.empresaId, quoteId]);
+    return { lancamentos: result.rows.slice(0, 100).map(row => ({ ...row, valor: Number(row.valor) })),
+        temMais: result.rows.length > 100 };
+}
 const baseSql = `
   with quote_values as (
     select o.id, o.empresa_id, o.paciente_id, o.nome_contato, o.whatsapp, o.origem::text,

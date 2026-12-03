@@ -395,8 +395,8 @@ export async function updateQuote(auth: AuthContext, quoteId: string, input: Quo
       throw notFound('Orcamento nao encontrado.');
     }
     const before = await readQuoteComposition(client, auth, quoteId);
+    const linked = await client.query('select 1 from odonto.agenda_eventos where empresa_id=$1 and orcamento_id=$2 limit 1', [auth.empresaId,quoteId]);
     if (current.rows[0].paciente_id !== (input.pacienteId ?? null)) {
-      const linked = await client.query('select 1 from odonto.agenda_eventos where empresa_id=$1 and orcamento_id=$2 limit 1', [auth.empresaId,quoteId]);
       if (linked.rowCount || ['concluido','em_execucao'].includes(current.rows[0].status)) throw conflict('Nao e permitido trocar o paciente de um orcamento vinculado ao atendimento.');
     }
     const items = await validateQuote(auth, input, client);
@@ -408,9 +408,9 @@ export async function updateQuote(auth: AuthContext, quoteId: string, input: Quo
                status = $7::odonto.orcamento_status, validade = $8, desconto_valor = $9,
                desconto_tipo = $10, desconto_percentual = $11, desconto_justificativa = $12,
                observacoes = $13, motivo_nao_aprovacao = $14, updated_by = $15,
-               enviado_em = case when $7::text = 'enviado' then coalesce(enviado_em, now()) else enviado_em end,
-               aprovado_em = case when $7::text = 'aprovado' then coalesce(aprovado_em, now()) else aprovado_em end,
-               nao_aprovado_em = case when $7::text = 'nao_aprovado' then coalesce(nao_aprovado_em, now()) else nao_aprovado_em end
+               enviado_em = case when $7::odonto.orcamento_status = 'enviado' then coalesce(enviado_em, now()) else enviado_em end,
+               aprovado_em = case when $7::odonto.orcamento_status = 'aprovado' then coalesce(aprovado_em, now()) else aprovado_em end,
+               nao_aprovado_em = case when $7::odonto.orcamento_status = 'nao_aprovado' then coalesce(nao_aprovado_em, now()) else nao_aprovado_em end
          where id = $1 and empresa_id = $2
       `,
       [quoteId, auth.empresaId, input.pacienteId ?? null, input.nomeContato, input.whatsapp, input.origem,
@@ -419,6 +419,10 @@ export async function updateQuote(auth: AuthContext, quoteId: string, input: Quo
     );
     await replaceItems(client, auth, quoteId, input.pacienteId ?? null, items);
     const after = await readQuoteComposition(client, auth, quoteId);
+    const scheduleComposition = (rows: typeof before) => rows.map(item => [item.id,item.catalogo_procedimento_id,item.quantidade,item.duracao_minutos]);
+    if (linked.rowCount && JSON.stringify(scheduleComposition(before)) !== JSON.stringify(scheduleComposition(after))) {
+      throw conflict('Altere os procedimentos pela agenda para recalcular a duração e conferir o horário.');
+    }
     const compositionChanged = JSON.stringify(before) !== JSON.stringify(after);
     if (compositionChanged) await assertQuoteCompositionEditable(client, auth, quoteId);
     if (['aprovado', 'em_execucao'].includes(input.status)) {

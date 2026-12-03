@@ -64,7 +64,7 @@ function notificationSettings(input) {
     const whatsapp = ['ambos', 'aplicativo_whatsapp', 'whatsapp'].includes(preference);
     return { app, whatsapp, enabled: input.tipo === 'consulta' && (app || whatsapp) };
 }
-async function resolveEventPeriod(client, auth, input, ignoreEventId) {
+async function resolveEventPeriod(client, auth, input, existing) {
     const start = new Date(input.inicioEm);
     let end = new Date(input.fimEm);
     if (input.diaInteiro) {
@@ -84,13 +84,19 @@ async function resolveEventPeriod(client, auth, input, ignoreEventId) {
         const duration = catalog.rows.reduce((total, procedure) => total + procedure.duracao_minutos * (quantities.get(procedure.id) ?? 1), 0);
         end = new Date(start.getTime() + duration * 60_000);
     }
+    const unchanged = existing && Date.parse(existing.inicio_em) === +start && Date.parse(existing.fim_em) === +end
+        && existing.dia_inteiro === input.diaInteiro && existing.tipo === input.tipo
+        && existing.profissional_id === (input.profissionalId ?? null) && existing.paciente_id === (input.pacienteId ?? null);
+    if (unchanged && +start < Date.now())
+        return { start, end };
+    (0, availability_service_1.assertBookablePeriod)(start, end, input.diaInteiro);
     if (input.profissionalId) {
         await (0, availability_service_1.validateProfessionalSlot)(client, auth, {
             profissionalId: input.profissionalId,
             inicioEm: start,
             fimEm: end,
             diaInteiro: input.diaInteiro,
-            ignorarEventoId: ignoreEventId,
+            ignorarEventoId: existing?.id,
         });
     }
     return { start, end };
@@ -540,15 +546,15 @@ async function updateEvent(auth, id, input) {
         let rescheduled = false;
         let professionalChanged = false;
         await (0, pool_1.transaction)(async (client) => {
-            const existing = await client.query('select inicio_em::text, fim_em::text, paciente_id, profissional_id, orcamento_id, observacoes_procedimentos from odonto.agenda_eventos where id = $1 and empresa_id = $2 limit 1 for update', [id, auth.empresaId]);
+            const existing = await client.query('select id, inicio_em::text, fim_em::text, dia_inteiro, tipo::text, paciente_id, profissional_id, orcamento_id, observacoes_procedimentos from odonto.agenda_eventos where id = $1 and empresa_id = $2 limit 1 for update', [id, auth.empresaId]);
             if (!existing.rowCount) {
                 throw (0, http_error_1.notFound)('Agendamento nao encontrado.');
             }
             const eventInput = await resolveEventPatient(client, auth, input);
             const { patientName, patientWhatsapp } = await validateReferences(client, auth, eventInput);
-            const period = await resolveEventPeriod(client, auth, eventInput, id);
-            const notifications = notificationSettings(eventInput);
             const previous = existing.rows[0];
+            const period = await resolveEventPeriod(client, auth, eventInput, previous);
+            const notifications = notificationSettings(eventInput);
             if (previous.orcamento_id && previous.paciente_id !== (eventInput.pacienteId ?? null))
                 throw (0, http_error_1.badRequest)('Nao e permitido trocar o paciente de uma consulta vinculada a orcamento.');
             const quoteId = previous.orcamento_id;

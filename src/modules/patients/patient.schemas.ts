@@ -8,12 +8,12 @@ const optionalText = z.preprocess(
 
 const optionalDate = z.preprocess(
   (value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value),
-  z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  z.string().date('Informe uma data válida.').optional(),
 );
 
 const optionalCpf = z.preprocess(
   (value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value),
-  z.string().trim().refine(isValidCpf, 'CPF invalido.').optional(),
+  z.string().trim().refine(isValidCpf, 'Informe um CPF válido com 11 dígitos.').optional(),
 );
 
 const requiredWhatsapp = z.string({ required_error: 'Informe o WhatsApp.' })

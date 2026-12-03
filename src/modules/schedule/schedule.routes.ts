@@ -12,7 +12,7 @@ import {
   scheduleEventSchema,
   scheduleQuerySchema,
 } from './schedule.schemas';
-import { listProfessionalAvailability } from './availability.service';
+import { listProfessionalAvailability, listProfessionalsForInterval } from './availability.service';
 import {
   createEvent,
   createReturnAlert,
@@ -39,6 +39,17 @@ router.get('/ausencias', asyncHandler(async (req, res) => {
 router.get('/disponibilidade', asyncHandler(async (req, res) => {
   const input = availabilityQuerySchema.parse(req.query);
   res.json({ success: true, disponibilidade: await listProfessionalAvailability(req.auth!, input) });
+}));
+
+router.get('/disponibilidade/intervalo', asyncHandler(async (req, res) => {
+  const timestamp = z.string().datetime({ offset: true });
+  const input = z.object({ inicioEm: timestamp, fimEm: timestamp, diaInteiro: z.enum(['true','false']).default('false'),
+    ignorarEventoId: z.string().uuid().optional() }).parse(req.query);
+  const profissionais = await listProfessionalsForInterval(req.auth!, {
+    inicioEm: new Date(input.inicioEm), fimEm: new Date(input.fimEm),
+    diaInteiro: input.diaInteiro === 'true', ignorarEventoId: input.ignorarEventoId,
+  });
+  res.json({ success: true, profissionais });
 }));
 
 router.get('/eventos', asyncHandler(async (req, res) => {

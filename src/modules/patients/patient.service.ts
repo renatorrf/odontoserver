@@ -645,13 +645,7 @@ export async function createPatient(auth: AuthContext, input: CreatePatientInput
     );
 
     return paciente;
-  }).catch((error: { code?: string }) => {
-    if (error.code === '23505') {
-      throw conflict('Paciente ja cadastrado para esta empresa com este CPF ou prontuario.');
-    }
-
-    throw error;
-  });
+  }).catch(patientWriteError);
 }
 
 export async function createOrLinkMinimalPatient(
@@ -809,14 +803,46 @@ export async function createOrLinkAgendaPreRegistration(
   return { id: patient.id, nome: patient.nome, cadastroIncompleto: patient.cadastro_incompleto };
 }
 
+function patientWriteError(error: { code?: string; constraint?: string }): never {
+  if (error.code === '23505') {
+    const field = error.constraint?.includes('prontuario') ? 'numeroProntuario'
+      : /cpf|login/i.test(error.constraint ?? '') ? 'cpf' : null;
+    if (field) {
+      const message = field === 'cpf' ? 'Este CPF já está em uso. Confira o número informado.'
+        : 'Já existe um paciente com este número de prontuário.';
+      throw conflict(message, { fieldErrors: { [field]: [message] } });
+    }
+    throw conflict('Já existe um cadastro com estes dados. Confira o CPF e o prontuário.');
+  }
+  throw error;
+}
+
 export async function updatePatient(
   auth: AuthContext,
   patientId: string,
   input: UpdatePatientInput,
 ): Promise<{ id: string; nome: string }> {
   return transaction(async (client) => {
-    await assertPatientExists(client, auth, patientId);
-    const usuarioId = await ensurePatientPortalAccount(client, auth, input);
+    const { rows: [existing] } = await client.query<{ usuario_id: string | null; cpf_normalizado: string | null }>(
+      'select usuario_id,cpf_normalizado from odonto.pacientes where id=$1 and empresa_id=$2 for update', [patientId,auth.empresaId]);
+    if (!existing) throw notFound('Paciente não encontrado.');
+    const cpf = onlyDigits(input.cpf);
+    if (existing.usuario_id && existing.cpf_normalizado !== cpf) {
+      const { rows: [account] } = await client.query<{ shared: boolean }>(`
+        select exists(select 1 from odonto.pacientes p where p.usuario_id=u.id and p.id<>$2)
+            or exists(select 1 from odonto.usuario_empresas e where e.usuario_id=u.id
+                       and (e.empresa_id<>$3 or e.perfil<>'paciente')) as shared
+          from odonto.usuarios u where u.id=$1 for update of u`, [existing.usuario_id,patientId,auth.empresaId]);
+      if (!cpf || account?.shared) {
+        const message = !cpf ? 'O CPF é necessário para manter o acesso deste paciente ao portal.'
+          : 'O acesso deste paciente é compartilhado com outro cadastro. O CPF não pode ser alterado por esta tela.';
+        throw conflict(message, { fieldErrors: { cpf: [message] } });
+      }
+      await client.query(`update odonto.usuarios set cpf=$2,cpf_normalizado=$3::varchar,
+        login=case when login::text=cpf_normalizado then $3::varchar else login::text end where id=$1`,
+      [existing.usuario_id,optionalText(input.cpf),cpf]);
+    }
+    const usuarioId = existing.usuario_id ?? await ensurePatientPortalAccount(client, auth, input);
 
     const pacienteResult = await client.query<{ id: string; nome: string }>(
       `
@@ -880,17 +906,11 @@ export async function updatePatient(
         )
         values ($1, $2, 'pacientes', $3, 'update', $4::jsonb)
       `,
-      [auth.empresaId, auth.usuarioId, paciente.id, JSON.stringify({ nome: paciente.nome })],
+      [auth.empresaId, auth.usuarioId, paciente.id, JSON.stringify({ nome: paciente.nome, cpfAlterado: existing.cpf_normalizado !== cpf })],
     );
 
     return paciente;
-  }).catch((error: { code?: string }) => {
-    if (error.code === '23505') {
-      throw conflict('Paciente ja cadastrado para esta empresa com este CPF ou prontuario.');
-    }
-
-    throw error;
-  });
+  }).catch(patientWriteError);
 }
 
 export async function inactivatePatient(auth: AuthContext, patientId: string): Promise<void> {

@@ -20,8 +20,8 @@ export function forbidden(message = 'Operacao nao permitida.'): HttpError {
   return new HttpError(403, message);
 }
 
-export function conflict(message: string): HttpError {
-  return new HttpError(409, message);
+export function conflict(message: string, details?: unknown): HttpError {
+  return new HttpError(409, message, details);
 }
 
 export function notFound(message = 'Registro nao encontrado.'): HttpError {
