@@ -28,6 +28,7 @@ interface BankRow {
   documento_titular: string | null;
   chave_pix: string | null;
   ativo: boolean;
+  formas_recebimento: string[];
 }
 
 interface ExpenseRow {
@@ -77,6 +78,7 @@ function mapBank(row: BankRow) {
     documentoTitular: row.documento_titular,
     chavePix: row.chave_pix,
     ativo: row.ativo,
+    formasRecebimento: row.formas_recebimento,
   };
 }
 
@@ -205,77 +207,102 @@ async function getExpenseRow(auth: AuthContext, id: string): Promise<ExpenseRow>
 
 export async function listBanks(auth: AuthContext) {
   const result = await query<BankRow>(
-    'select * from odonto.bancos where empresa_id = $1 order by ativo desc, nome',
+    `select b.*, array(select r.forma_pagamento::text from odonto.banco_formas_recebimento r
+        where r.empresa_id = b.empresa_id and r.banco_id = b.id order by r.forma_pagamento) as formas_recebimento
+      from odonto.bancos b where b.empresa_id = $1 order by b.ativo desc, b.nome`,
     [auth.empresaId],
   );
   return result.rows.map(mapBank);
 }
 
+async function saveReceiptRouting(client: PoolClient, empresaId: string, bancoId: string, input: BankInput) {
+  if (input.ativo && input.formasRecebimento === undefined) return;
+  await client.query('delete from odonto.banco_formas_recebimento where empresa_id = $1 and banco_id = $2', [empresaId, bancoId]);
+  if (!input.ativo || !input.formasRecebimento?.length) return;
+  await client.query(
+    `insert into odonto.banco_formas_recebimento (empresa_id, banco_id, forma_pagamento)
+       select $1, $2, m from unnest($3::odonto.paciente_forma_pagamento[]) m order by m`,
+    [empresaId, bancoId, [...new Set(input.formasRecebimento)]],
+  );
+}
+
+function bankConflict(error: unknown): void {
+  const { code, constraint } = error as { code?: string; constraint?: string };
+  if (code === '23505') {
+    throw conflict(constraint === 'banco_formas_recebimento_pkey'
+      ? 'Uma das formas de recebimento ja tem outra conta padrao. Remova a associacao na conta atual antes de mudar.'
+      : 'Ja existe uma conta bancaria com este nome.');
+  }
+}
+
 export async function createBank(auth: AuthContext, input: BankInput) {
   try {
-    const result = await query<{ id: string }>(
-      `
-        insert into odonto.bancos (
-          empresa_id, nome, codigo_banco, agencia, conta, tipo_conta, titular,
-          documento_titular, chave_pix, ativo, created_by, updated_by
-        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
-        returning id
-      `,
-      [
-        auth.empresaId,
-        input.nome,
-        optionalText(input.codigoBanco),
-        optionalText(input.agencia),
-        optionalText(input.conta),
-        input.tipoConta,
-        optionalText(input.titular),
-        optionalText(input.documentoTitular),
-        optionalText(input.chavePix),
-        input.ativo,
-        auth.usuarioId,
-      ],
-    );
-    return (await listBanks(auth)).find((bank) => bank.id === result.rows[0].id)!;
+    const id = await transaction(async (client) => {
+      const result = await client.query<{ id: string }>(
+        `
+          insert into odonto.bancos (
+            empresa_id, nome, codigo_banco, agencia, conta, tipo_conta, titular,
+            documento_titular, chave_pix, ativo, created_by, updated_by
+          ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
+          returning id
+        `,
+        [
+          auth.empresaId,
+          input.nome,
+          optionalText(input.codigoBanco),
+          optionalText(input.agencia),
+          optionalText(input.conta),
+          input.tipoConta,
+          optionalText(input.titular),
+          optionalText(input.documentoTitular),
+          optionalText(input.chavePix),
+          input.ativo,
+          auth.usuarioId,
+        ],
+      );
+      await saveReceiptRouting(client, auth.empresaId, result.rows[0].id, input);
+      return result.rows[0].id;
+    });
+    return (await listBanks(auth)).find((bank) => bank.id === id)!;
   } catch (error: unknown) {
-    if ((error as { code?: string }).code === '23505') {
-      throw conflict('Ja existe uma conta bancaria com este nome.');
-    }
+    bankConflict(error);
     throw error;
   }
 }
 
 export async function updateBank(auth: AuthContext, id: string, input: BankInput) {
   try {
-    const result = await query(
-      `
-        update odonto.bancos set
-          nome = $3, codigo_banco = $4, agencia = $5, conta = $6, tipo_conta = $7,
-          titular = $8, documento_titular = $9, chave_pix = $10, ativo = $11, updated_by = $12
-        where id = $1 and empresa_id = $2
-      `,
-      [
-        id,
-        auth.empresaId,
-        input.nome,
-        optionalText(input.codigoBanco),
-        optionalText(input.agencia),
-        optionalText(input.conta),
-        input.tipoConta,
-        optionalText(input.titular),
-        optionalText(input.documentoTitular),
-        optionalText(input.chavePix),
-        input.ativo,
-        auth.usuarioId,
-      ],
-    );
-    if (!result.rowCount) {
-      throw notFound('Conta bancaria nao encontrada.');
-    }
+    await transaction(async (client) => {
+      const result = await client.query(
+        `
+          update odonto.bancos set
+            nome = $3, codigo_banco = $4, agencia = $5, conta = $6, tipo_conta = $7,
+            titular = $8, documento_titular = $9, chave_pix = $10, ativo = $11, updated_by = $12
+          where id = $1 and empresa_id = $2
+        `,
+        [
+          id,
+          auth.empresaId,
+          input.nome,
+          optionalText(input.codigoBanco),
+          optionalText(input.agencia),
+          optionalText(input.conta),
+          input.tipoConta,
+          optionalText(input.titular),
+          optionalText(input.documentoTitular),
+          optionalText(input.chavePix),
+          input.ativo,
+          auth.usuarioId,
+        ],
+      );
+      if (!result.rowCount) {
+        throw notFound('Conta bancaria nao encontrada.');
+      }
+      await saveReceiptRouting(client, auth.empresaId, id, input);
+    });
     return (await listBanks(auth)).find((bank) => bank.id === id)!;
   } catch (error: unknown) {
-    if ((error as { code?: string }).code === '23505') {
-      throw conflict('Ja existe uma conta bancaria com este nome.');
-    }
+    bankConflict(error);
     throw error;
   }
 }

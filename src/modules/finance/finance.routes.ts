@@ -123,7 +123,7 @@ router.post('/recebimentos/:id/estorno', requirePermission('financeiro.recebimen
     : 'Estorno interno registrado. Verifique separadamente o provedor quando aplicavel.' });
 }));
 
-router.get('/bancos', requirePermission('menu.bancos', 'menu.contas_receber', 'menu.conciliacao', 'menu.despesas', 'menu.apuracao'), asyncHandler(async (req, res) => {
+router.get('/bancos', requirePermission('menu.bancos', 'menu.contas_receber', 'menu.conciliacao', 'menu.despesas', 'menu.apuracao', 'financeiro.recebimentos.registrar'), asyncHandler(async (req, res) => {
   res.json({ success: true, bancos: await listBanks(req.auth!) });
 }));
 

@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.paymentReversalSchema = exports.paymentReversalParamsSchema = exports.quoteReceiptSchema = exports.quoteReceiptParamsSchema = exports.receivablesQuerySchema = void 0;
+exports.paymentReversalSchema = exports.paymentReversalParamsSchema = exports.quoteReceiptSchema = exports.receiptMethodSchema = exports.quoteReceiptParamsSchema = exports.receivablesQuerySchema = void 0;
 const zod_1 = require("zod");
 const date = zod_1.z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 exports.receivablesQuerySchema = zod_1.z.object({
@@ -12,9 +12,10 @@ exports.receivablesQuerySchema = zod_1.z.object({
     search: zod_1.z.string().trim().max(120).default(''),
 }).refine((value) => value.inicio <= value.fim, { path: ['fim'], message: 'Periodo invalido.' });
 exports.quoteReceiptParamsSchema = zod_1.z.object({ id: zod_1.z.string().uuid() });
+exports.receiptMethodSchema = zod_1.z.enum(['dinheiro', 'pix', 'cartao_debito', 'cartao_credito', 'boleto', 'transferencia', 'convenio', 'outra']);
 exports.quoteReceiptSchema = zod_1.z.object({
     valor: zod_1.z.coerce.number().positive().max(9999999999.99),
-    formaPagamento: zod_1.z.enum(['dinheiro', 'pix', 'cartao_debito', 'cartao_credito', 'boleto', 'transferencia', 'convenio', 'outra']),
+    formaPagamento: exports.receiptMethodSchema,
     parcelasCartao: zod_1.z.coerce.number().int().min(1).max(48).nullable().optional(),
     bancoId: zod_1.z.string().uuid().nullable().optional(),
     recebidoEm: zod_1.z.string().datetime({ offset: true }).optional(),

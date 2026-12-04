@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { defaultReceiptBank } from './bank-routing';
 import { query, transaction } from '../../database/pool';
 import { AuthContext } from '../../types/public';
 import { badRequest, conflict, notFound } from '../../utils/http-error';
@@ -76,7 +77,7 @@ export async function generateBoletoPlan(auth: AuthContext, quoteId: string, inp
       `select configuracao->>'bancoId' as banco_id from odonto.empresa_boleto_cnab
         where empresa_id=$1 and configuracao->>'ativo'='true'`, [auth.empresaId],
     );
-    const bankId = input.bancoId ?? config?.banco_id ?? null;
+    const bankId = input.bancoId ?? await defaultReceiptBank(client, auth.empresaId, 'boleto') ?? config?.banco_id ?? null;
     if (bankId && !(await client.query('select 1 from odonto.bancos where id=$1 and empresa_id=$2 and ativo',
       [bankId, auth.empresaId])).rowCount) throw badRequest('Conta bancaria invalida ou inativa.');
     await client.query(`update odonto.paciente_financeiro_lancamentos set status='cancelado',cancelado_em=now(),updated_by=$3

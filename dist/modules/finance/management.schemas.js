@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.operationalCostConfigSchema = exports.strategicCategoryDetailQuerySchema = exports.strategicDashboardQuerySchema = exports.reportQuerySchema = exports.expensePaymentSchema = exports.deleteExpenseQuerySchema = exports.updateExpenseSchema = exports.expenseSchema = exports.expenseQuerySchema = exports.entityIdSchema = exports.bankSchema = exports.paymentMethodSchema = exports.expenseCategories = void 0;
 const zod_1 = require("zod");
+const receivables_schemas_1 = require("./receivables.schemas");
 const date = zod_1.z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const optionalText = zod_1.z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), zod_1.z.string().trim().optional());
 const optionalDate = zod_1.z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), date.optional());
@@ -30,16 +31,18 @@ exports.paymentMethodSchema = zod_1.z.enum([
     'debito_automatico',
     'outro',
 ]);
+const optionalBankText = zod_1.z.preprocess(value => value === null ? undefined : value, optionalText);
 exports.bankSchema = zod_1.z.object({
     nome: zod_1.z.string().trim().min(2).max(120),
-    codigoBanco: optionalText,
-    agencia: optionalText,
-    conta: optionalText,
+    codigoBanco: optionalBankText,
+    agencia: optionalBankText,
+    conta: optionalBankText,
     tipoConta: zod_1.z.enum(['corrente', 'poupanca', 'pagamento', 'caixa']).default('corrente'),
-    titular: optionalText,
-    documentoTitular: optionalText,
-    chavePix: optionalText,
+    titular: optionalBankText,
+    documentoTitular: optionalBankText,
+    chavePix: optionalBankText,
     ativo: zod_1.z.boolean().default(true),
+    formasRecebimento: zod_1.z.array(receivables_schemas_1.receiptMethodSchema).max(8).optional(),
 });
 exports.entityIdSchema = zod_1.z.object({ id: zod_1.z.string().uuid() });
 exports.expenseQuerySchema = zod_1.z.object({

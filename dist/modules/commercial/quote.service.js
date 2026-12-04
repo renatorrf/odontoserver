@@ -226,7 +226,7 @@ async function getQuote(auth, quoteId) {
        or a.payload->>'orcamentoId' = $2::uuid::text)
      order by a.created_at desc limit 100`, [auth.empresaId, quoteId]);
     const installments = await (0, pool_1.query)(`select f.id, f.numero_parcela as parcela, f.vencimento::text, f.valor::float8, f.boleto_juros::float8 as juros,
-            greatest(f.valor-coalesce(p.pago,0),0)::float8 as saldo, f.status::text
+            greatest(f.valor-coalesce(p.pago,0),0)::float8 as saldo, f.status::text, f.boleto_banco_id as "bancoId"
       from odonto.paciente_financeiro_lancamentos f
       left join lateral (
         select sum(pg.valor+pg.desconto-pg.acrescimo) as pago from odonto.paciente_financeiro_pagamentos pg

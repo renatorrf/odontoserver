@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { receiptMethodSchema } from './receivables.schemas';
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const optionalText = z.preprocess(
@@ -37,16 +38,19 @@ export const paymentMethodSchema = z.enum([
   'outro',
 ]);
 
+const optionalBankText = z.preprocess(value => value === null ? undefined : value, optionalText);
+
 export const bankSchema = z.object({
   nome: z.string().trim().min(2).max(120),
-  codigoBanco: optionalText,
-  agencia: optionalText,
-  conta: optionalText,
+  codigoBanco: optionalBankText,
+  agencia: optionalBankText,
+  conta: optionalBankText,
   tipoConta: z.enum(['corrente', 'poupanca', 'pagamento', 'caixa']).default('corrente'),
-  titular: optionalText,
-  documentoTitular: optionalText,
-  chavePix: optionalText,
+  titular: optionalBankText,
+  documentoTitular: optionalBankText,
+  chavePix: optionalBankText,
   ativo: z.boolean().default(true),
+  formasRecebimento: z.array(receiptMethodSchema).max(8).optional(),
 });
 
 export const entityIdSchema = z.object({ id: z.string().uuid() });

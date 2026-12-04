@@ -12,10 +12,11 @@ export const receivablesQuerySchema = z.object({
 }).refine((value) => value.inicio <= value.fim, { path: ['fim'], message: 'Periodo invalido.' });
 
 export const quoteReceiptParamsSchema = z.object({ id: z.string().uuid() });
+export const receiptMethodSchema = z.enum(['dinheiro', 'pix', 'cartao_debito', 'cartao_credito', 'boleto', 'transferencia', 'convenio', 'outra']);
 
 export const quoteReceiptSchema = z.object({
   valor: z.coerce.number().positive().max(9999999999.99),
-  formaPagamento: z.enum(['dinheiro', 'pix', 'cartao_debito', 'cartao_credito', 'boleto', 'transferencia', 'convenio', 'outra']),
+  formaPagamento: receiptMethodSchema,
   parcelasCartao: z.coerce.number().int().min(1).max(48).nullable().optional(),
   bancoId: z.string().uuid().nullable().optional(),
   recebidoEm: z.string().datetime({ offset: true }).optional(),

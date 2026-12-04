@@ -310,6 +310,7 @@ function mapEvent(row, auth, canRegisterReceipt) {
         proximaParcela: canViewFinance ? row.proxima_parcela : null,
         proximaParcelaTotal: canViewFinance ? row.proxima_parcela_total : null,
         proximaParcelaSaldo: canViewFinance && row.proxima_parcela_saldo != null ? Number(row.proxima_parcela_saldo) : null,
+        proximaParcelaBancoId: canViewFinance ? row.proxima_parcela_banco_id : null,
         boletoParcelado: canViewFinance && row.boleto_parcelado,
         proximoVencimento: canViewFinance ? row.proximo_vencimento : null,
         podeVisualizarFinanceiro: canViewFinance,
@@ -360,6 +361,7 @@ const eventSelect = `
     greatest(coalesce(quote_values.total, 0) + coalesce(boleto.juros,0) - coalesce(quote_payments.paid, 0), 0)::text as orcamento_saldo,
     coalesce(boleto.ativo,false) as boleto_parcelado,
     boleto.saldo::text as proxima_parcela_saldo,
+    boleto.banco_id as proxima_parcela_banco_id,
     quote_payments.titulo_id as titulo_financeiro_id,
     quote_payments.numero_parcela as proxima_parcela,
     quote_payments.total_parcelas as proxima_parcela_total,
@@ -418,7 +420,9 @@ const eventSelect = `
   left join lateral (
     select bool_or(true) as ativo, sum(f.boleto_juros) as juros,
            (array_agg(greatest(f.valor-coalesce(p.pago,0),0) order by f.vencimento, f.numero_parcela)
-             filter (where f.status <> 'pago'))[1] as saldo
+             filter (where f.status <> 'pago'))[1] as saldo,
+           (array_agg(f.boleto_banco_id order by f.vencimento, f.numero_parcela)
+             filter (where f.status <> 'pago'))[1] as banco_id
       from odonto.paciente_financeiro_lancamentos f
       left join lateral (
         select sum(pg.valor+pg.desconto-pg.acrescimo) as pago from odonto.paciente_financeiro_pagamentos pg

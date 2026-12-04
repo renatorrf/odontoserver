@@ -78,7 +78,7 @@ router.post('/recebimentos/:id/estorno', (0, permissions_1.requirePermission)('f
             ? 'Estorno retroativo enviado para autorizacao.'
             : 'Estorno interno registrado. Verifique separadamente o provedor quando aplicavel.' });
 }));
-router.get('/bancos', (0, permissions_1.requirePermission)('menu.bancos', 'menu.contas_receber', 'menu.conciliacao', 'menu.despesas', 'menu.apuracao'), (0, async_handler_1.asyncHandler)(async (req, res) => {
+router.get('/bancos', (0, permissions_1.requirePermission)('menu.bancos', 'menu.contas_receber', 'menu.conciliacao', 'menu.despesas', 'menu.apuracao', 'financeiro.recebimentos.registrar'), (0, async_handler_1.asyncHandler)(async (req, res) => {
     res.json({ success: true, bancos: await (0, management_service_1.listBanks)(req.auth) });
 }));
 router.post('/bancos', (0, permissions_1.requirePermission)('financeiro.bancos.editar'), (0, async_handler_1.asyncHandler)(async (req, res) => {

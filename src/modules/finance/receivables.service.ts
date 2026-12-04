@@ -1,4 +1,5 @@
 import { query, transaction } from '../../database/pool';
+import { defaultReceiptBank } from './bank-routing';
 import { AuthContext } from '../../types/public';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/http-error';
 import { hasAccessPermission } from '../access/access-control.service';
@@ -22,6 +23,7 @@ interface ReceivableRow {
   valor_pago: string;
   saldo: string;
   proxima_parcela_id: string | null;
+  proxima_parcela_banco_id: string | null;
   proxima_parcela_saldo: string | null;
   ultimo_recebimento: string | null;
   formas_pagamento: string[] | null;
@@ -79,7 +81,8 @@ const baseSql = `
          q.created_at::text as criado_em, coalesce(boleto.vencimento,q.vencimento)::text as vencimento,
          (q.valor + coalesce(boleto.juros,0))::text as valor,
          greatest(q.valor + coalesce(boleto.juros,0) - coalesce(pay.liquidado,0),0)::text as saldo,
-         next_boleto.id as proxima_parcela_id, next_boleto.saldo::text as proxima_parcela_saldo,
+         next_boleto.id as proxima_parcela_id, next_boleto.boleto_banco_id as proxima_parcela_banco_id,
+         next_boleto.saldo::text as proxima_parcela_saldo,
          coalesce(pay.valor_pago, 0)::text as valor_pago, pay.ultimo_recebimento::text,
          pay.formas_pagamento, pay.parcelas_cartao,
          case when coalesce(pay.liquidado, 0) >= q.valor + coalesce(boleto.juros,0) then 'pago'
@@ -95,7 +98,7 @@ const baseSql = `
           and f.boleto_operacao_id is not null and f.status<>'cancelado'
     ) boleto on true
     left join lateral (
-      select f.id, greatest(f.valor-coalesce(sum(pg.valor+pg.desconto-pg.acrescimo),0),0) as saldo
+      select f.id, f.boleto_banco_id, greatest(f.valor-coalesce(sum(pg.valor+pg.desconto-pg.acrescimo),0),0) as saldo
         from odonto.paciente_financeiro_lancamentos f
         left join odonto.paciente_financeiro_pagamentos pg
           on pg.empresa_id=f.empresa_id and pg.lancamento_id=f.id and pg.estornado_em is null
@@ -112,6 +115,7 @@ function map(row: ReceivableRow) {
     criadoEm: row.criado_em, vencimento: row.vencimento, valor, valorPago: pago,
     saldo: Number(row.saldo), ultimoRecebimento: row.ultimo_recebimento,
     proximaParcelaId: row.proxima_parcela_id,
+    proximaParcelaBancoId: row.proxima_parcela_banco_id,
     proximaParcelaSaldo: row.proxima_parcela_saldo == null ? null : Number(row.proxima_parcela_saldo),
     formasPagamento: row.formas_pagamento ?? [], parcelasCartao: row.parcelas_cartao, status: row.status };
 }
@@ -246,7 +250,8 @@ export async function receiveQuote(
     const balance = calculateFinancialPosition({ valor: total, recebido: received, desconto: Number(paid.rows[0].desconto), acrescimo: Number(paid.rows[0].acrescimo) }).saldo;
     if (input.desconto > balance) throw badRequest('O desconto excede o saldo do titulo.');
     if (input.valor + input.desconto > balance + input.acrescimo + 0.005) throw badRequest(`O valor excede o saldo de ${balance.toFixed(2)}.`);
-    const bankId = input.bancoId ?? (input.formaPagamento === 'boleto' ? selected?.banco_id : null) ?? null;
+    const bankId = input.bancoId ?? (input.formaPagamento === 'boleto' ? selected?.banco_id : null)
+      ?? await defaultReceiptBank(client, auth.empresaId, input.formaPagamento);
     if (bankId) {
       const bank = await client.query('select 1 from odonto.bancos where id = $1 and empresa_id = $2 and ativo', [bankId, auth.empresaId]);
       if (!bank.rowCount) throw badRequest('Conta bancaria invalida ou inativa.');
