@@ -1,26 +1,15 @@
 import { PoolClient } from 'pg';
 import { z } from 'zod';
 import { query } from '../../database/pool';
+import { isPushEndpoint, readVapidConfig, VapidDetails } from './push-config';
 
 type PushProfile = 'dentista' | 'paciente';
 type Subscription = { endpoint: string; keys: { p256dh: string; auth: string } };
-type VapidDetails = { publicKey: string; privateKey: string; subject: string };
 const webPush: {
   sendNotification(subscription: Subscription, payload: string, options: {
     vapidDetails: VapidDetails; TTL: number; timeout: number; topic: string;
   }): Promise<unknown>;
 } = require('web-push');
-
-export function isPushEndpoint(value: string): boolean {
-  try {
-    const url = new URL(value);
-    const hosts = ['fcm.googleapis.com', 'updates.push.services.mozilla.com', 'web.push.apple.com'];
-    return url.protocol === 'https:' && !url.port && !url.username && !url.password && !url.hash
-      && url.pathname.length > 1 && (hosts.includes(url.hostname) || url.hostname.endsWith('.notify.windows.com'));
-  } catch {
-    return false;
-  }
-}
 
 const key = (length: number) => z.string().regex(/^[a-zA-Z0-9_-]+$/)
   .max(100).refine((value) => Buffer.from(value, 'base64url').length === length);
@@ -29,15 +18,8 @@ export const pushSubscriptionSchema = z.object({
   keys: z.object({ p256dh: key(65), auth: key(16) }),
 });
 
-function vapid(): VapidDetails | null {
-  const publicKey = process.env.VAPID_PUBLIC_KEY?.trim();
-  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
-  const subject = process.env.VAPID_SUBJECT?.trim();
-  return publicKey && privateKey && subject ? { publicKey, privateKey, subject } : null;
-}
-
 export function pushPublicKey() {
-  return vapid()?.publicKey ?? null;
+  return readVapidConfig(process.env)?.publicKey ?? null;
 }
 
 export async function queueAppointmentPush(
@@ -71,15 +53,18 @@ interface Delivery {
   ttl: number;
 }
 
-export async function processPushQueue() {
-  const vapidDetails = vapid();
+export async function processPushQueue(eventId?: string, profile?: PushProfile) {
+  const vapidDetails = readVapidConfig(process.env);
   if (!vapidDetails) return;
-  await query(`delete from odonto.portal_push_fila where expira_em <= now() or tentativas >= 5`);
+  if (!eventId) await query(`delete from odonto.portal_push_fila where expira_em <= now() or tentativas >= 5`);
   const deliveries = await query<Delivery>(`
     with jobs as (
       select f.id from odonto.portal_push_fila f
-       where f.tentar_em<=now() and f.expira_em>now()
-       order by f.tentar_em,f.id limit 12 for update skip locked
+       join odonto.portal_push_inscricoes sub on sub.id=f.inscricao_id
+       where f.tentar_em<=now() and f.expira_em>now() and f.tentativas<5
+         and ($1::uuid is null or f.evento_id=$1)
+         and ($2::text is null or sub.perfil=$2)
+       order by f.tentar_em,f.id limit 12 for update of f skip locked
     ), claimed as (
       update odonto.portal_push_fila f set tentar_em=now()+interval '2 minutes', tentativas=f.tentativas+1
         from jobs where f.id=jobs.id returning f.*
@@ -97,7 +82,7 @@ export async function processPushQueue() {
        and exists (select 1 from odonto.usuario_empresas ue
            where ue.empresa_id=s.empresa_id and ue.usuario_id=s.usuario_id
              and ue.perfil::text=s.perfil and ue.ativo)
-  `);
+  `, [eventId ?? null, profile ?? null]);
   await Promise.all(deliveries.rows.map(async (delivery) => {
     if (!isPushEndpoint(delivery.endpoint)) {
       await query('delete from odonto.portal_push_inscricoes where id=$1', [delivery.inscricao_id]);

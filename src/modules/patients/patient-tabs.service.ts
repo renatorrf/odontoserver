@@ -3,6 +3,7 @@ import { dentalDocumentContent } from '../dental/dental-documents';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { PoolClient } from 'pg';
 import { env } from '../../config/env';
 import { query, transaction } from '../../database/pool';
 import { AuthContext } from '../../types/public';
@@ -744,10 +745,11 @@ export async function listPatientTimeline(auth: AuthContext, patientId: string) 
   }));
 }
 
-export async function listClinicalDocuments(auth: AuthContext, patientId: string) {
+export async function listClinicalDocuments(auth: AuthContext, patientId: string,
+  scope?: { agendamentoId: string; profissionalId: string; tipo: ClinicalDocumentInput['tipo'] }, db = { query }) {
   assertClinical(auth);
-  await assertPatient({ query }, auth, patientId);
-  const result = await query<any>(
+  await assertPatient(db, auth, patientId);
+  const result = await db.query<any>(
     `select d.id,d.tipo,d.status,d.conteudo,d.versao,d.emitido_em,d.agendamento_id,
             d.procedimento_realizado_id,d.profissional_id,p.nome as profissional_nome,
             p.conselho_tipo,p.conselho_uf,p.conselho_numero,u.nome as responsavel_nome
@@ -755,7 +757,10 @@ export async function listClinicalDocuments(auth: AuthContext, patientId: string
        left join odonto.profissionais p on p.id=d.profissional_id and p.empresa_id=d.empresa_id
        left join odonto.usuarios u on u.id=d.created_by
       where d.empresa_id=$1 and d.paciente_id=$2 and d.status<>'cancelado'
-      order by d.emitido_em desc`, [auth.empresaId, patientId]);
+        and ($3::uuid is null or d.agendamento_id=$3)
+        and ($4::uuid is null or d.profissional_id=$4)
+        and ($5::text is null or (d.tipo::text=$5 and d.status='emitido'))
+      order by d.emitido_em desc`, [auth.empresaId, patientId, scope?.agendamentoId ?? null, scope?.profissionalId ?? null, scope?.tipo ?? null]);
   return result.rows.map((row: any) => ({ id: row.id, tipo: row.tipo, status: row.status,
     conteudo: row.conteudo, versao: row.versao, emitidoEm: row.emitido_em,
     agendamentoId: row.agendamento_id, procedimentoRealizadoId: row.procedimento_realizado_id,
@@ -772,7 +777,10 @@ export async function listMedications(auth: AuthContext) {
 }
 
 export async function createClinicalDocument(auth: AuthContext, patientId: string, input: ClinicalDocumentInput) {
-  return transaction(async (client) => {
+  return transaction((client) => insertClinicalDocument(client, auth, patientId, input));
+}
+
+export async function insertClinicalDocument(client: PoolClient, auth: AuthContext, patientId: string, input: ClinicalDocumentInput) {
     await assertPatient(client, auth, patientId);
     const result = await client.query<{ id: string }>(
       `insert into odonto.documentos_clinicos (empresa_id,paciente_id,agendamento_id,
@@ -786,7 +794,6 @@ export async function createClinicalDocument(auth: AuthContext, patientId: strin
       values ($1,$2,'documento_clinico',$3,$4,$5::jsonb)`, [auth.empresaId, auth.usuarioId,
       result.rows[0].id, `emissao_${input.tipo}`, JSON.stringify({ pacienteId: patientId, agendamentoId: input.agendamentoId ?? null })]);
     return { id: result.rows[0].id };
-  });
 }
 
 export async function updateClinicalDocument(auth: AuthContext, patientId: string, documentId: string, input: ClinicalDocumentInput) {

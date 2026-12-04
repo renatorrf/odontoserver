@@ -4,8 +4,8 @@ import { AuthContext } from '../../types/public';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/http-error';
 import { listProfessionalAvailability, validateProfessionalSlot } from '../schedule/availability.service';
 import { sendScheduleNotification } from '../schedule/schedule-notification.service';
-import { noteAppointment, pendingProposalSql } from '../professional-portal/portal.service';
-import { queueAppointmentPush } from '../portal-push/push.service';
+import { noteAppointment, pendingProposalSql } from '../schedule/appointment-history';
+import { processPushQueue, queueAppointmentPush } from '../portal-push/push.service';
 
 interface ClientAppointmentRow {
   id: string;
@@ -245,7 +245,7 @@ export async function listClientAppointments(auth: AuthContext) {
 
 export async function confirmClientAppointment(auth: AuthContext, id: string, version?: number) {
   assertPatient(auth);
-  await transaction(async (client) => {
+  const confirmed = await transaction(async (client) => {
     const appointment = await findClientAppointment(
       (text, values) => client.query<ClientAppointmentRow>(text, values),
       auth,
@@ -256,7 +256,7 @@ export async function confirmClientAppointment(auth: AuthContext, id: string, ve
       throw conflict('A consulta mudou. Atualize a pagina antes de confirmar.');
     }
     if (appointment.fim_em.getTime() < Date.now()) throw conflict('O horario da consulta ja terminou.');
-    if (appointment.paciente_confirmou_em) return;
+    if (appointment.paciente_confirmou_em) return false;
     await noteAppointment(client,auth,id,'Presença confirmada pelo paciente via app.',
       appointment.status === 'agendado' ? 'confirmado' : undefined);
     await client.query(
@@ -279,7 +279,9 @@ export async function confirmClientAppointment(auth: AuthContext, id: string, ve
        )`,
       [auth.empresaId, auth.pacienteId, id, auth.usuarioId],
     );
+    return true;
   });
+  if (confirmed) await processPushQueue(id, 'dentista').catch(() => console.error('portal confirmation push failed'));
   return mapClientAppointment(await findClientAppointment((text, values) => query<ClientAppointmentRow>(text, values), auth, id));
 }
 
@@ -323,6 +325,7 @@ export async function rescheduleClientAppointment(auth: AuthContext, id: string,
     if (!appointment.retorno_ortodontico || appointment.proposta) {
       throw badRequest('Este agendamento nao permite remarcacao pelo portal.');
     }
+    await assertUnpaidAppointment(client, auth, id);
     const durationMilliseconds = appointment.fim_em.getTime() - appointment.inicio_em.getTime();
     const end = new Date(start.getTime() + durationMilliseconds);
     await validateProfessionalSlot(client, auth, {
@@ -422,3 +425,4 @@ export async function markClientNotificationRead(auth: AuthContext, id: string):
     throw notFound('Notificacao nao encontrada.');
   }
 }
+import { assertUnpaidAppointment } from '../finance/quote-titles';

@@ -4,6 +4,11 @@ import { AuthContext } from '../../types/public';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/http-error';
 import { validateProfessionalSlot, listProfessionalAvailability } from '../schedule/availability.service';
 import { queueAppointmentPush } from '../portal-push/push.service';
+import { noteAppointment, pendingProposalSql } from '../schedule/appointment-history';
+import { updateEventStatusInTransaction } from '../schedule/schedule.service';
+import { ScheduleEventStatusInput } from '../schedule/schedule.schemas';
+import { insertClinicalDocument, listClinicalDocuments } from '../patients/patient-tabs.service';
+import { assertUnpaidAppointment } from '../finance/quote-titles';
 
 type Db = { query: typeof query };
 interface Appointment {
@@ -49,7 +54,8 @@ export async function requireProfessional(auth: AuthContext, db: Db = { query })
   return result.rows[0];
 }
 
-async function appointmentFor(db: Db, auth: AuthContext, id: string, owner: { patient?: string; professional?: string }, lock: boolean) {
+async function appointmentFor(db: Db, auth: AuthContext, id: string, owner: { patient?: string; professional?: string },
+  lock: boolean, allowedStatuses: string[] = openStatuses) {
   const { rows: [event] } = await db.query<Appointment>(`
     select e.id,e.inicio_em::text,e.fim_em::text,e.status::text,e.profissional_id,e.paciente_id,
            e.dia_inteiro,e.versao_horario,e.paciente_confirmou_em::text,e.profissional_confirmou_em::text,e.solicitacao_troca_em::text
@@ -59,15 +65,8 @@ async function appointmentFor(db: Db, auth: AuthContext, id: string, owner: { pa
        and ($4::uuid is null or e.paciente_id=$4)
      ${lock ? 'for update' : ''}`, [auth.empresaId, id, owner.professional ?? null, owner.patient ?? null]);
   if (!event) throw notFound('Consulta nao encontrada.');
-  if (!openStatuses.includes(event.status)) throw conflict('A consulta nao permite mais esta alteracao.');
+  if (!allowedStatuses.includes(event.status)) throw conflict('A consulta nao permite esta operacao na situacao atual.');
   return event;
-}
-
-export async function noteAppointment(db: Db, auth: AuthContext, id: string, message: string, newStatus?: string) {
-  await db.query(`insert into odonto.agenda_evento_status_historico
-    (empresa_id,agenda_evento_id,status_anterior,status_novo,justificativa,created_by)
-    select empresa_id,id,status::text,coalesce($4,status::text),$3,$5 from odonto.agenda_eventos
-      where empresa_id=$1 and id=$2`, [auth.empresaId, id, message, newStatus ?? null, auth.usuarioId]);
 }
 
 async function notifyPatient(db: PoolClient, auth: AuthContext, event: Appointment, title: string, message: string, expires?: string) {
@@ -86,15 +85,9 @@ async function activePatientAccount(db: Db, auth: AuthContext, patientId: string
   if (!result.rowCount) throw conflict('O paciente ainda nao tem acesso ativo ao portal. Solicite apoio da clinica.');
 }
 
-export const pendingProposalSql = `
-  select jsonb_build_object('id',pr.id,'inicioEm',pr.inicio_em,'fimEm',pr.fim_em) as proposta
-    from odonto.agenda_propostas_horario pr
-   where pr.empresa_id=ae.empresa_id and pr.agenda_evento_id=ae.id and pr.versao_horario=ae.versao_horario
-     and pr.status='pendente' and pr.inicio_em>now() and ae.status in ('agendado','confirmado','atrasado')
-   limit 1
-`;
+const certificateStatuses = ['em_atendimento', 'atendido', 'concluido'];
 
-export async function professionalAgenda(auth: AuthContext, day: string, days: number) {
+export async function professionalAgenda(auth: AuthContext, day: string, days: number, history = false) {
   const professional = await requireProfessional(auth);
   const result = await query(`
     select ae.id,ae.inicio_em as "inicioEm",ae.fim_em as "fimEm",ae.status::text,
@@ -103,18 +96,66 @@ export async function professionalAgenda(auth: AuthContext, day: string, days: n
            ae.profissional_atraso_minutos as "atrasoMinutos",ae.solicitacao_troca_em as "solicitouTrocaEm",
            ae.versao_horario as "versaoHorario",
            p.nome as "pacienteNome", pending.proposta,
+           (ae.paciente_id is not null and ae.status in ('em_atendimento','atendido','concluido')) as "podeEmitirAtestado",
+           coalesce(extraction.items,'[]'::json) as extracoes,
            coalesce((select json_agg(ap.descricao order by ap.created_at)
              from odonto.agenda_evento_procedimentos ap where ap.empresa_id=ae.empresa_id and ap.agenda_evento_id=ae.id),'[]'::json)
              as procedimentos
       from odonto.agenda_eventos ae
       left join odonto.pacientes p on p.id=ae.paciente_id and p.empresa_id=ae.empresa_id
       left join lateral (${pendingProposalSql}) pending on true
+      left join lateral (
+        select json_agg(json_build_object('agendaItemId',ap.id,'descricao',ap.descricao,
+          'dentes',coalesce((select json_agg(json_build_object('numero',d.numero_dente,'denticao',d.tipo_denticao) order by d.numero_dente)
+            from odonto.procedimento_dentes d where d.empresa_id=ap.empresa_id and d.agenda_item_id=ap.id),'[]'::json))
+          order by ap.created_at) as items
+        from odonto.agenda_evento_procedimentos ap
+        where ae.status='em_atendimento' and ap.agenda_evento_id=ae.id and ap.empresa_id=ae.empresa_id
+          and ap.extracao and ap.status not in ('cancelado','suspenso')
+      ) extraction on true
       where ae.empresa_id=$1 and ae.profissional_id=$2
         and (ae.tipo='consulta' or ae.ausencia_profissional) and ae.status<>'cancelado'
+        and (not $5::boolean or ae.status in ('atendido','concluido'))
         and ae.inicio_em < (($3::date+$4::int)::timestamp at time zone 'America/Sao_Paulo')
         and ae.fim_em > ($3::date::timestamp at time zone 'America/Sao_Paulo')
-      order by ae.inicio_em,ae.id limit 300`, [auth.empresaId,professional.id,day,days]);
+      order by case when $5::boolean then ae.inicio_em end desc,ae.inicio_em,ae.id limit 300`, [auth.empresaId,professional.id,day,days,history]);
   return { profissional: professional, atendimentos: result.rows };
+}
+
+export async function professionalAttendance(auth: AuthContext, id: string, version: number, input: ScheduleEventStatusInput) {
+  if (input.status !== 'em_atendimento' && input.status !== 'atendido') throw badRequest('Situacao nao permitida no portal.');
+  await transaction(async (client) => {
+    const professional = await requireProfessional(auth, client);
+    const event = await appointmentFor(client, auth, id, { professional: professional.id }, true,
+      [...openStatuses, 'em_espera', ...certificateStatuses]);
+    if (event.versao_horario !== version) throw conflict('A consulta mudou. Atualize sua agenda.');
+    if (event.status === input.status) return;
+    if (input.status === 'em_atendimento' && clinicDate(new Date(event.inicio_em)) !== clinicDate()) {
+      throw badRequest('Inicie o atendimento apenas na data da consulta.');
+    }
+    await updateEventStatusInTransaction(client, auth, id, input, 'portal_profissional');
+  });
+}
+
+export async function professionalCertificates(auth: AuthContext, id: string) {
+  return transaction(async (client) => {
+    const professional = await requireProfessional(auth, client);
+    const event = await appointmentFor(client, auth, id, { professional: professional.id }, true, certificateStatuses);
+    if (!event.paciente_id) throw conflict('Vincule um paciente a consulta.');
+    return listClinicalDocuments(auth, event.paciente_id,
+      { agendamentoId: id, profissionalId: professional.id, tipo: 'atestado' }, client);
+  });
+}
+
+export async function issueProfessionalCertificate(auth: AuthContext, id: string, input: { descricao: string; diasAfastamento: number }) {
+  return transaction(async (client) => {
+    const professional = await requireProfessional(auth, client);
+    const event = await appointmentFor(client, auth, id, { professional: professional.id }, true, certificateStatuses);
+    if (!event.paciente_id) throw conflict('Vincule um paciente a consulta.');
+    return insertClinicalDocument(client, auth, event.paciente_id, {
+      tipo: 'atestado', agendamentoId: id, profissionalId: professional.id, status: 'emitido', conteudo: input,
+    });
+  });
 }
 
 type ProfessionalAction =
@@ -150,6 +191,7 @@ export async function professionalAction(auth: AuthContext, id: string, input: P
     } else {
       if (!event.paciente_id) throw conflict('Vincule um paciente a consulta.');
       if (event.solicitacao_troca_em) return;
+      await assertUnpaidAppointment(client, auth, id);
       await client.query(`update odonto.agenda_eventos set solicitacao_troca_em=now(),profissional_confirmou_em=null,updated_by=$3 where empresa_id=$1 and id=$2`,
         [auth.empresaId,id,auth.usuarioId]);
       await noteAppointment(client,auth,id,`Troca de profissional solicitada via app: ${input.motivo}`);
@@ -174,6 +216,7 @@ export async function proposeAppointmentTime(auth: AuthContext, id: string, star
   await transaction(async (client) => {
     const professional = await requireProfessional(auth, client);
     const event = await appointmentFor(client, auth, id, { professional:professional.id }, true);
+    await assertUnpaidAppointment(client, auth, id);
     if (event.versao_horario !== version) throw conflict('A consulta mudou. Atualize sua agenda.');
     if (event.dia_inteiro) throw conflict('Solicite a remarcacao de consultas de dia inteiro a clinica.');
     await activePatientAccount(client,auth,event.paciente_id);
@@ -207,6 +250,7 @@ export async function respondToProposal(auth: AuthContext, eventId: string, prop
         throw conflict('Esta proposta nao esta mais disponivel. Atualize sua agenda.');
       }
       if (accept) {
+        await assertUnpaidAppointment(client, auth, eventId);
         await validateProfessionalSlot(client,auth,{
           profissionalId:event.profissional_id,inicioEm:new Date(proposal.inicio_em),fimEm:new Date(proposal.fim_em),
           diaInteiro:false,ignorarEventoId:eventId,

@@ -10,7 +10,7 @@ import { createOrLinkMinimalPatient } from '../patients/patient.service';
 import { validateProfessionalSlot } from '../schedule/availability.service';
 import { sendScheduleNotification } from '../schedule/schedule-notification.service';
 import { getEvent } from '../schedule/schedule.service';
-import { syncUnpaidQuoteTitle, assertQuoteCompositionEditable, readQuoteComposition } from '../finance/quote-titles';
+import { syncUnpaidQuoteTitle, assertQuoteCompositionEditable, assertNoQuoteReceipts, hasActiveQuoteReceipts, readQuoteComposition } from '../finance/quote-titles';
 import { QuoteListQuery, QuotePayload, QuoteScheduleInput, QuoteSendInput, QuoteStatusInput } from './commercial.schemas';
 
 type NotificationStatus = 'pendente' | 'enviada' | 'falhou';
@@ -394,6 +394,7 @@ export async function updateQuote(auth: AuthContext, quoteId: string, input: Quo
     if (!current.rowCount) {
       throw notFound('Orcamento nao encontrado.');
     }
+    await assertNoQuoteReceipts(client, auth, quoteId);
     const before = await readQuoteComposition(client, auth, quoteId);
     const linked = await client.query('select 1 from odonto.agenda_eventos where empresa_id=$1 and orcamento_id=$2 limit 1', [auth.empresaId,quoteId]);
     if (current.rows[0].paciente_id !== (input.pacienteId ?? null)) {
@@ -449,6 +450,7 @@ export async function updateQuoteStatus(auth: AuthContext, quoteId: string, inpu
     const current = await client.query<{ status: string }>(
       'select status::text from odonto.orcamentos where id = $1 and empresa_id = $2 for update', [quoteId, auth.empresaId]);
     if (!current.rowCount) throw notFound('Orcamento nao encontrado.');
+    await assertNoQuoteReceipts(client, auth, quoteId);
     await client.query(`
       update odonto.orcamentos
          set status = $3::odonto.orcamento_status, motivo_nao_aprovacao = $4, updated_by = $5,
@@ -527,6 +529,7 @@ export async function sendQuote(auth: AuthContext, quoteId: string, input: Quote
   }
 
   await transaction(async (client) => {
+    await client.query('select id from odonto.orcamentos where id=$1 and empresa_id=$2 for update', [quote.id, auth.empresaId]);
     if (appStatus && quote.paciente_id) {
       await client.query(
         `insert into odonto.notificacoes (
@@ -556,11 +559,13 @@ export async function sendQuote(auth: AuthContext, quoteId: string, input: Quote
       ) values ($1, $2, $3, $4, $5::varchar[], $6, $7, $8)`,
       [auth.empresaId, quote.paciente_id, quote.id, message, channels, appStatus, whatsappStatus, auth.usuarioId],
     );
-    await client.query(
-      `update odonto.orcamentos set status = 'enviado', enviado_em = now(), updated_by = $3
-        where id = $1 and empresa_id = $2`,
-      [quote.id, auth.empresaId, auth.usuarioId],
-    );
+    if (!(await hasActiveQuoteReceipts(client, auth, quote.id))) {
+      await client.query(
+        `update odonto.orcamentos set status = 'enviado', enviado_em = now(), updated_by = $3
+          where id = $1 and empresa_id = $2`,
+        [quote.id, auth.empresaId, auth.usuarioId],
+      );
+    }
   });
 
   return {
@@ -591,6 +596,7 @@ export async function approveAndScheduleQuote(auth: AuthContext, quoteId: string
       );
       const quote = quoteResult.rows[0];
       if (!quote) throw notFound('Orcamento nao encontrado.');
+      await assertNoQuoteReceipts(client, auth, quoteId);
       if (['cancelado', 'expirado'].includes(quote.status)) {
         throw badRequest('Este orcamento nao pode ser aprovado.');
       }

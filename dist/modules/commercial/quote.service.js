@@ -299,6 +299,7 @@ async function updateQuote(auth, quoteId, input) {
         if (!current.rowCount) {
             throw (0, http_error_1.notFound)('Orcamento nao encontrado.');
         }
+        await (0, quote_titles_1.assertNoQuoteReceipts)(client, auth, quoteId);
         const before = await (0, quote_titles_1.readQuoteComposition)(client, auth, quoteId);
         const linked = await client.query('select 1 from odonto.agenda_eventos where empresa_id=$1 and orcamento_id=$2 limit 1', [auth.empresaId, quoteId]);
         if (current.rows[0].paciente_id !== (input.pacienteId ?? null)) {
@@ -353,6 +354,7 @@ async function updateQuoteStatus(auth, quoteId, input) {
         const current = await client.query('select status::text from odonto.orcamentos where id = $1 and empresa_id = $2 for update', [quoteId, auth.empresaId]);
         if (!current.rowCount)
             throw (0, http_error_1.notFound)('Orcamento nao encontrado.');
+        await (0, quote_titles_1.assertNoQuoteReceipts)(client, auth, quoteId);
         await client.query(`
       update odonto.orcamentos
          set status = $3::odonto.orcamento_status, motivo_nao_aprovacao = $4, updated_by = $5,
@@ -425,6 +427,7 @@ async function sendQuote(auth, quoteId, input) {
         }
     }
     await (0, pool_1.transaction)(async (client) => {
+        await client.query('select id from odonto.orcamentos where id=$1 and empresa_id=$2 for update', [quote.id, auth.empresaId]);
         if (appStatus && quote.paciente_id) {
             await client.query(`insert into odonto.notificacoes (
           empresa_id, paciente_id, orcamento_id, canal, tipo, titulo, mensagem,
@@ -445,8 +448,10 @@ async function sendQuote(auth, quoteId, input) {
         empresa_id, paciente_id, orcamento_id, mensagem, canais,
         aplicativo_status, whatsapp_status, created_by
       ) values ($1, $2, $3, $4, $5::varchar[], $6, $7, $8)`, [auth.empresaId, quote.paciente_id, quote.id, message, channels, appStatus, whatsappStatus, auth.usuarioId]);
-        await client.query(`update odonto.orcamentos set status = 'enviado', enviado_em = now(), updated_by = $3
-        where id = $1 and empresa_id = $2`, [quote.id, auth.empresaId, auth.usuarioId]);
+        if (!(await (0, quote_titles_1.hasActiveQuoteReceipts)(client, auth, quote.id))) {
+            await client.query(`update odonto.orcamentos set status = 'enviado', enviado_em = now(), updated_by = $3
+          where id = $1 and empresa_id = $2`, [quote.id, auth.empresaId, auth.usuarioId]);
+        }
     });
     return {
         mensagem: message,
@@ -467,6 +472,7 @@ async function approveAndScheduleQuote(auth, quoteId, input) {
             const quote = quoteResult.rows[0];
             if (!quote)
                 throw (0, http_error_1.notFound)('Orcamento nao encontrado.');
+            await (0, quote_titles_1.assertNoQuoteReceipts)(client, auth, quoteId);
             if (['cancelado', 'expirado'].includes(quote.status)) {
                 throw (0, http_error_1.badRequest)('Este orcamento nao pode ser aprovado.');
             }

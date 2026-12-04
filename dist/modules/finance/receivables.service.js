@@ -10,6 +10,7 @@ const access_control_service_1 = require("../access/access-control.service");
 const approval_request_service_1 = require("../access/approval-request.service");
 const financial_approval_1 = require("../access/financial-approval");
 const receivables_calculator_1 = require("./receivables.calculator");
+const schedule_service_1 = require("../schedule/schedule.service");
 async function listQuoteReceipts(auth, quoteId) {
     const result = await (0, pool_1.query)(`
     select p.id,p.valor::text,p.forma_pagamento::text as forma,p.pago_em as data,
@@ -135,6 +136,12 @@ async function receiveQuote(auth, quoteId, input, approval) {
             if (existingOperation.rowCount) {
                 return { id: existingOperation.rows[0].id, valor: Number(existingOperation.rows[0].valor), idempotente: true };
             }
+            // Match the agenda write order: appointment, then quote, then ledger.
+            const linked = await client.query(`
+      select id, status::text from odonto.agenda_eventos
+       where empresa_id=$1 and orcamento_id=$2 and tipo='consulta' and status<>'cancelado'
+       for update`, [auth.empresaId, quoteId]);
+            const event = linked.rows[0];
             const quote = await client.query(`
       select paciente_id, nome_contato, desconto_valor::text
         from odonto.orcamentos
@@ -142,6 +149,13 @@ async function receiveQuote(auth, quoteId, input, approval) {
        for update`, [quoteId, auth.empresaId]);
             if (!quote.rowCount)
                 throw (0, http_error_1.notFound)('Orcamento nao encontrado.');
+            if (input.agendamentoId && input.agendamentoId !== event?.id) {
+                throw (0, http_error_1.conflict)('O agendamento informado nao esta vinculado a este orcamento ou foi cancelado.');
+            }
+            if (!event && (await client.query(`select 1 from odonto.agenda_eventos
+      where empresa_id=$1 and orcamento_id=$2 and tipo='consulta' and status<>'cancelado'`, [auth.empresaId, quoteId])).rowCount) {
+                throw (0, http_error_1.conflict)('O agendamento mudou. Atualize os dados antes de receber.');
+            }
             const current = quote.rows[0];
             if (!current.paciente_id)
                 throw (0, http_error_1.badRequest)('Vincule o orcamento a um paciente antes de receber.');
@@ -219,12 +233,15 @@ async function receiveQuote(auth, quoteId, input, approval) {
             await client.query(`insert into odonto.audit_logs (empresa_id, usuario_id, entidade, entidade_id, acao, payload)
       values ($1, $2, 'paciente_financeiro_lancamento', $3, $4, $5::jsonb)`, [auth.empresaId, auth.usuarioId,
                 entryId, status === 'pago' ? 'recebimento_integral' : 'recebimento_parcial', JSON.stringify({
-                    perfil: auth.perfil, pacienteId: current.paciente_id, orcamentoId: quoteId, agendamentoId: input.agendamentoId ?? null,
+                    perfil: auth.perfil, pacienteId: current.paciente_id, orcamentoId: quoteId, agendamentoId: event?.id ?? null,
                     recebimentoId: payment.rows[0].id, origem: input.origem, valor: input.valor, desconto: input.desconto,
                     acrescimo: input.acrescimo, saldoAnterior: balance, saldoNovo: newBalance, formaPagamento: input.formaPagamento,
                     solicitacaoAprovacaoId: approval?.approvalId ?? null, aprovadoPor: approval?.approvedBy ?? null,
                 })]);
-            return { id: payment.rows[0].id, tituloId: entryId, valor: input.valor, valorPago: newPaid, saldo: newBalance, status, idempotente: false };
+            const atendimentoConcluido = event
+                ? await (0, schedule_service_1.completeAppointmentFromReceipt)(client, auth, event.id, event.status, payment.rows[0].id, input.recebidoEm)
+                : false;
+            return { id: payment.rows[0].id, tituloId: entryId, valor: input.valor, valorPago: newPaid, saldo: newBalance, status, atendimentoConcluido, idempotente: false };
         });
     }
     catch (error) {

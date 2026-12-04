@@ -12,7 +12,7 @@ const pool_1 = require("../../database/pool");
 const http_error_1 = require("../../utils/http-error");
 const availability_service_1 = require("../schedule/availability.service");
 const schedule_notification_service_1 = require("../schedule/schedule-notification.service");
-const portal_service_1 = require("../professional-portal/portal.service");
+const appointment_history_1 = require("../schedule/appointment-history");
 const push_service_1 = require("../portal-push/push.service");
 function assertPatient(auth) {
     if (auth.perfil !== 'paciente' || !auth.pacienteId) {
@@ -56,7 +56,7 @@ async function findClientAppointment(runQuery, auth, id, lock = false) {
             ) as procedimentos
        from odonto.agenda_eventos ae
        join odonto.profissionais p on p.id = ae.profissional_id and p.empresa_id = ae.empresa_id
-       left join lateral (${portal_service_1.pendingProposalSql}) pr on true
+       left join lateral (${appointment_history_1.pendingProposalSql}) pr on true
        left join odonto.agenda_evento_procedimentos aep
          on aep.agenda_evento_id = ae.id and aep.empresa_id = ae.empresa_id
       where ae.id = $1 and ae.empresa_id = $2 and ae.paciente_id = $3
@@ -180,7 +180,7 @@ async function listClientAppointments(auth) {
         ) as procedimentos
       from odonto.agenda_eventos ae
       inner join odonto.profissionais p on p.id = ae.profissional_id and p.empresa_id = ae.empresa_id
-      left join lateral (${portal_service_1.pendingProposalSql}) pr on true
+      left join lateral (${appointment_history_1.pendingProposalSql}) pr on true
       left join odonto.agenda_evento_procedimentos aep on aep.agenda_evento_id = ae.id and aep.empresa_id = ae.empresa_id
       where ae.empresa_id = $1
         and ae.paciente_id = $2
@@ -195,7 +195,7 @@ async function listClientAppointments(auth) {
 }
 async function confirmClientAppointment(auth, id, version) {
     assertPatient(auth);
-    await (0, pool_1.transaction)(async (client) => {
+    const confirmed = await (0, pool_1.transaction)(async (client) => {
         const appointment = await findClientAppointment((text, values) => client.query(text, values), auth, id, true);
         if ((version != null && appointment.versao_horario !== version) || (version == null && appointment.versao_horario > 1)) {
             throw (0, http_error_1.conflict)('A consulta mudou. Atualize a pagina antes de confirmar.');
@@ -203,8 +203,8 @@ async function confirmClientAppointment(auth, id, version) {
         if (appointment.fim_em.getTime() < Date.now())
             throw (0, http_error_1.conflict)('O horario da consulta ja terminou.');
         if (appointment.paciente_confirmou_em)
-            return;
-        await (0, portal_service_1.noteAppointment)(client, auth, id, 'Presença confirmada pelo paciente via app.', appointment.status === 'agendado' ? 'confirmado' : undefined);
+            return false;
+        await (0, appointment_history_1.noteAppointment)(client, auth, id, 'Presença confirmada pelo paciente via app.', appointment.status === 'agendado' ? 'confirmado' : undefined);
         await client.query(`update odonto.agenda_eventos
           set status = case when status='agendado' then 'confirmado' else status end,
               confirmado_em=coalesce(confirmado_em,now()), paciente_confirmou_em=now(),
@@ -219,7 +219,10 @@ async function confirmClientAppointment(auth, id, version) {
          'Sua presença foi confirmada no portal. O horário reservado na clínica foi mantido.',
          'portal do paciente', 'enviada', now(), $4
        )`, [auth.empresaId, auth.pacienteId, id, auth.usuarioId]);
+        return true;
     });
+    if (confirmed)
+        await (0, push_service_1.processPushQueue)(id, 'dentista').catch(() => console.error('portal confirmation push failed'));
     return mapClientAppointment(await findClientAppointment((text, values) => (0, pool_1.query)(text, values), auth, id));
 }
 async function listClientAppointmentAvailability(auth, id, startDate, days) {
@@ -248,6 +251,7 @@ async function rescheduleClientAppointment(auth, id, startAt) {
         if (!appointment.retorno_ortodontico || appointment.proposta) {
             throw (0, http_error_1.badRequest)('Este agendamento nao permite remarcacao pelo portal.');
         }
+        await (0, quote_titles_1.assertUnpaidAppointment)(client, auth, id);
         const durationMilliseconds = appointment.fim_em.getTime() - appointment.inicio_em.getTime();
         const end = new Date(start.getTime() + durationMilliseconds);
         await (0, availability_service_1.validateProfessionalSlot)(client, auth, {
@@ -326,3 +330,4 @@ async function markClientNotificationRead(auth, id) {
         throw (0, http_error_1.notFound)('Notificacao nao encontrada.');
     }
 }
+const quote_titles_1 = require("../finance/quote-titles");

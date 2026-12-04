@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../../utils/async-handler';
+import { eventStatusSchema } from '../schedule/schedule.schemas';
 import {
-  clinicDate, createProfessionalAbsence, professionalAction, professionalAgenda,
+  clinicDate, createProfessionalAbsence, issueProfessionalCertificate, professionalAction, professionalAgenda,
+  professionalAttendance, professionalCertificates,
   proposalAvailability, proposeAppointmentTime, removeProfessionalAbsence,
 } from './portal.service';
 
@@ -23,9 +25,24 @@ const proposal = z.object({
 });
 
 router.get('/agenda', asyncHandler(async (req, res) => {
-  const input = z.object({ data: date.optional(), dias: z.coerce.number().int().min(1).max(31).default(1) }).parse(req.query);
-  const today = clinicDate();
-  res.json(await professionalAgenda(req.auth!, input.data && input.data >= today ? input.data : today, input.dias));
+  const input = z.object({ data: date.optional(), dias: z.coerce.number().int().min(1).max(31).default(1),
+    visao: z.enum(['agenda', 'historico']).default('agenda') }).parse(req.query);
+  res.json(await professionalAgenda(req.auth!, input.data ?? clinicDate(), input.dias, input.visao === 'historico'));
+}));
+router.patch('/agenda/:id/atendimento', asyncHandler(async (req, res) => {
+  const { id } = params.parse(req.params);
+  const version = z.object({ versaoHorario }).parse(req.body).versaoHorario;
+  await professionalAttendance(req.auth!, id, version, eventStatusSchema.parse(req.body));
+  res.status(204).end();
+}));
+router.get('/agenda/:id/atestados', asyncHandler(async (req, res) => {
+  res.json({ documentos: await professionalCertificates(req.auth!, params.parse(req.params).id) });
+}));
+router.post('/agenda/:id/atestados', asyncHandler(async (req, res) => {
+  const input = z.object({ descricao: z.string().trim().min(3).max(5000),
+    diasAfastamento: z.number().int().min(0).max(365) }).parse(req.body);
+  const documento = await issueProfessionalCertificate(req.auth!, params.parse(req.params).id, input);
+  res.status(201).json({ documento });
 }));
 router.patch('/agenda/:id/acao', asyncHandler(async (req, res) => {
   const { id } = params.parse(req.params);

@@ -21,6 +21,7 @@ exports.listPatientTimeline = listPatientTimeline;
 exports.listClinicalDocuments = listClinicalDocuments;
 exports.listMedications = listMedications;
 exports.createClinicalDocument = createClinicalDocument;
+exports.insertClinicalDocument = insertClinicalDocument;
 exports.updateClinicalDocument = updateClinicalDocument;
 const dental_service_1 = require("../dental/dental.service");
 const dental_documents_1 = require("../dental/dental-documents");
@@ -566,17 +567,20 @@ async function listPatientTimeline(auth, patientId) {
         documentos: row.documentos || [],
     }));
 }
-async function listClinicalDocuments(auth, patientId) {
+async function listClinicalDocuments(auth, patientId, scope, db = { query: pool_1.query }) {
     (0, dental_rules_1.assertClinical)(auth);
-    await assertPatient({ query: pool_1.query }, auth, patientId);
-    const result = await (0, pool_1.query)(`select d.id,d.tipo,d.status,d.conteudo,d.versao,d.emitido_em,d.agendamento_id,
+    await assertPatient(db, auth, patientId);
+    const result = await db.query(`select d.id,d.tipo,d.status,d.conteudo,d.versao,d.emitido_em,d.agendamento_id,
             d.procedimento_realizado_id,d.profissional_id,p.nome as profissional_nome,
             p.conselho_tipo,p.conselho_uf,p.conselho_numero,u.nome as responsavel_nome
        from odonto.documentos_clinicos d
        left join odonto.profissionais p on p.id=d.profissional_id and p.empresa_id=d.empresa_id
        left join odonto.usuarios u on u.id=d.created_by
       where d.empresa_id=$1 and d.paciente_id=$2 and d.status<>'cancelado'
-      order by d.emitido_em desc`, [auth.empresaId, patientId]);
+        and ($3::uuid is null or d.agendamento_id=$3)
+        and ($4::uuid is null or d.profissional_id=$4)
+        and ($5::text is null or (d.tipo::text=$5 and d.status='emitido'))
+      order by d.emitido_em desc`, [auth.empresaId, patientId, scope?.agendamentoId ?? null, scope?.profissionalId ?? null, scope?.tipo ?? null]);
     return result.rows.map((row) => ({ id: row.id, tipo: row.tipo, status: row.status,
         conteudo: row.conteudo, versao: row.versao, emitidoEm: row.emitido_em,
         agendamentoId: row.agendamento_id, procedimentoRealizadoId: row.procedimento_realizado_id,
@@ -591,20 +595,21 @@ async function listMedications(auth) {
         concentracao: row.concentracao, posologia: row.posologia_padrao }));
 }
 async function createClinicalDocument(auth, patientId, input) {
-    return (0, pool_1.transaction)(async (client) => {
-        await assertPatient(client, auth, patientId);
-        const result = await client.query(`insert into odonto.documentos_clinicos (empresa_id,paciente_id,agendamento_id,
+    return (0, pool_1.transaction)((client) => insertClinicalDocument(client, auth, patientId, input));
+}
+async function insertClinicalDocument(client, auth, patientId, input) {
+    await assertPatient(client, auth, patientId);
+    const result = await client.query(`insert into odonto.documentos_clinicos (empresa_id,paciente_id,agendamento_id,
         procedimento_realizado_id,profissional_id,tipo,status,conteudo,created_by,updated_by)
        select $1,$2,$3,$4,p.id,$6,$7,$8::jsonb,$9,$9
          from odonto.profissionais p where p.id=$5 and p.empresa_id=$1 returning id`, [auth.empresaId, patientId, input.agendamentoId ?? null, input.procedimentoRealizadoId ?? null,
-            input.profissionalId, input.tipo, input.status, JSON.stringify(await (0, dental_documents_1.dentalDocumentContent)(client, auth, patientId, input)), auth.usuarioId]);
-        if (!result.rowCount)
-            throw (0, http_error_1.notFound)('Profissional nao encontrado.');
-        await client.query(`insert into odonto.audit_logs (empresa_id,usuario_id,entidade,entidade_id,acao,payload)
+        input.profissionalId, input.tipo, input.status, JSON.stringify(await (0, dental_documents_1.dentalDocumentContent)(client, auth, patientId, input)), auth.usuarioId]);
+    if (!result.rowCount)
+        throw (0, http_error_1.notFound)('Profissional nao encontrado.');
+    await client.query(`insert into odonto.audit_logs (empresa_id,usuario_id,entidade,entidade_id,acao,payload)
       values ($1,$2,'documento_clinico',$3,$4,$5::jsonb)`, [auth.empresaId, auth.usuarioId,
-            result.rows[0].id, `emissao_${input.tipo}`, JSON.stringify({ pacienteId: patientId, agendamentoId: input.agendamentoId ?? null })]);
-        return { id: result.rows[0].id };
-    });
+        result.rows[0].id, `emissao_${input.tipo}`, JSON.stringify({ pacienteId: patientId, agendamentoId: input.agendamentoId ?? null })]);
+    return { id: result.rows[0].id };
 }
 async function updateClinicalDocument(auth, patientId, documentId, input) {
     return (0, pool_1.transaction)(async (client) => {

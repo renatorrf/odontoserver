@@ -2,6 +2,28 @@ import { PoolClient } from 'pg';
 import { AuthContext } from '../../types/public';
 import { conflict } from '../../utils/http-error';
 
+export async function hasActiveQuoteReceipts(client: PoolClient, auth: AuthContext, quoteId: string) {
+  const active = await client.query(`select 1 from odonto.paciente_financeiro_lancamentos f
+    join odonto.paciente_financeiro_pagamentos p on p.lancamento_id=f.id and p.empresa_id=f.empresa_id
+    where f.empresa_id=$1 and f.orcamento_id=$2 and p.estornado_em is null and p.valor>0 limit 1`,
+  [auth.empresaId, quoteId]);
+  return Boolean(active.rowCount);
+}
+
+// Callers changing a linked consultation hold its row lock; quote writes hold the quote row lock.
+export async function assertNoQuoteReceipts(client: PoolClient, auth: AuthContext, quoteId: string | null) {
+  if (quoteId && await hasActiveQuoteReceipts(client, auth, quoteId)) {
+    throw conflict('Este atendimento tem recebimento registrado e nao pode ser editado, remarcado ou cancelado.');
+  }
+}
+
+export async function assertUnpaidAppointment(client: PoolClient, auth: AuthContext, eventId: string) {
+  const { rows: [event] } = await client.query<{ orcamento_id: string | null }>(
+    'select orcamento_id from odonto.agenda_eventos where empresa_id=$1 and id=$2', [auth.empresaId, eventId],
+  );
+  await assertNoQuoteReceipts(client, auth, event?.orcamento_id ?? null);
+}
+
 export async function syncUnpaidQuoteTitle(client: PoolClient, auth: AuthContext, quoteId: string, dueDate: string, origin: string) {
   const { rows: [quote] } = await client.query<{ paciente_id: string | null; total: string }>(
     `select o.paciente_id, greatest(0, coalesce(sum(case when not i.cortesia

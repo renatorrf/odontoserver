@@ -20,12 +20,13 @@ import { scheduleStatusTransitions, ScheduleStatus } from './schedule-status';
 import { anamnesisAlertLabels } from '../patients/anamnesis.config';
 import { resolveAutomaticOrthodonticReturn } from './orthodontic-return.service';
 import { createOrLinkAgendaPreRegistration } from '../patients/patient.service';
-import { assertQuoteCompositionEditable, readQuoteComposition, syncUnpaidQuoteTitle } from '../finance/quote-titles';
+import { assertNoQuoteReceipts, assertQuoteCompositionEditable, readQuoteComposition, syncUnpaidQuoteTitle } from '../finance/quote-titles';
 import { hasAccessPermission } from '../access/access-control.service';
-import { noteAppointment, pendingProposalSql } from '../professional-portal/portal.service';
+import { noteAppointment, pendingProposalSql } from './appointment-history';
 
 interface EventRow {
   id: string;
+  bloqueado_por_recebimento: boolean;
   paciente_confirmou_em: string | null;
   profissional_confirmou_em: string | null;
   profissional_atraso_minutos: number | null;
@@ -478,6 +479,7 @@ function mapEvent(row: EventRow, auth: AuthContext, canRegisterReceipt: boolean)
       status: procedure.status,
     })),
     orcamentoId: row.orcamento_id,
+    bloqueadoPorRecebimento: row.bloqueado_por_recebimento,
     orcamentoNumero: row.orcamento_numero,
     orcamentoValor: canViewFinance ? quoteTotal : null,
     orcamentoPago: canViewFinance ? quotePaid : null,
@@ -534,6 +536,7 @@ const eventSelect = `
     pc.email as paciente_email,
     coalesce(procedure_list.procedimentos, '[]'::json) as procedimentos,
     upper(substr(ae.orcamento_id::text, 1, 8)) as orcamento_numero,
+    coalesce(quote_payments.has_receipt, false) as bloqueado_por_recebimento,
     (quote_values.total + coalesce(boleto.juros,0))::text as orcamento_valor,
     greatest(coalesce(quote_values.total, 0) + coalesce(boleto.juros,0) - coalesce(quote_payments.paid, 0), 0)::text as orcamento_saldo,
     coalesce(boleto.ativo,false) as boleto_parcelado,
@@ -607,6 +610,7 @@ const eventSelect = `
   ) boleto on true
   left join lateral (
     select coalesce(sum(pg.valor + pg.desconto - pg.acrescimo) filter (where pg.estornado_em is null), 0) as paid,
+           bool_or(pg.estornado_em is null and pg.valor > 0) as has_receipt,
            pending.id as titulo_id, pending.numero_parcela, pending.total_parcelas, pending.vencimento
       from odonto.paciente_financeiro_lancamentos fl
       left join odonto.paciente_financeiro_pagamentos pg on pg.lancamento_id = fl.id and pg.empresa_id = fl.empresa_id
@@ -760,9 +764,10 @@ export async function updateEvent(auth: AuthContext, id: string, input: Schedule
         throw notFound('Agendamento nao encontrado.');
       }
 
+      const previous = existing.rows[0];
+      await assertNoQuoteReceipts(client, auth, previous.orcamento_id);
       const eventInput = await resolveEventPatient(client, auth, input);
       const { patientName, patientWhatsapp } = await validateReferences(client, auth, eventInput);
-      const previous = existing.rows[0];
       const period = await resolveEventPeriod(client, auth, eventInput, previous);
       const notifications = notificationSettings(eventInput);
       if (previous.orcamento_id && previous.paciente_id !== (eventInput.pacienteId ?? null)) throw badRequest('Nao e permitido trocar o paciente de uma consulta vinculada a orcamento.');
@@ -860,9 +865,14 @@ export async function updateEventStatus(
   id: string,
   input: ScheduleEventStatusInput,
 ): Promise<void> {
-  await transaction(async (client) => {
-    const currentResult = await client.query<{ status: ScheduleStatus }>(
-      'select status::text from odonto.agenda_eventos where id = $1 and empresa_id = $2 for update',
+  await transaction((client) => updateEventStatusInTransaction(client, auth, id, input));
+}
+
+export async function updateEventStatusInTransaction(
+  client: PoolClient, auth: AuthContext, id: string, input: ScheduleEventStatusInput, channel?: 'portal_profissional',
+): Promise<void> {
+    const currentResult = await client.query<{ status: ScheduleStatus; orcamento_id: string | null }>(
+      'select status::text, orcamento_id from odonto.agenda_eventos where id = $1 and empresa_id = $2 for update',
       [id, auth.empresaId],
     );
     const current = currentResult.rows[0]?.status;
@@ -875,6 +885,9 @@ export async function updateEventStatus(
     const allowed = scheduleStatusTransitions[current] ?? [];
     if (!allowed.includes(input.status)) {
       throw conflict(`Transicao de ${current} para ${input.status} nao permitida.`);
+    }
+    if (input.status === 'cancelado' || input.status === 'faltou') {
+      await assertNoQuoteReceipts(client, auth, currentResult.rows[0].orcamento_id);
     }
     if (['atendido','concluido'].includes(input.status)) await completeExtractions(client,auth,id,input.extracoes);
     await client.query(
@@ -892,17 +905,46 @@ export async function updateEventStatus(
       `insert into odonto.agenda_evento_status_historico (
         empresa_id, agenda_evento_id, status_anterior, status_novo, justificativa, created_by
       ) values ($1, $2, $3, $4, $5, $6)`,
-      [auth.empresaId, id, current, input.status, optionalText(input.justificativa), auth.usuarioId],
+      [auth.empresaId, id, current, input.status, channel === 'portal_profissional'
+        ? 'Situacao atualizada pelo profissional via app.' : optionalText(input.justificativa), auth.usuarioId],
     );
     if (['atendido', 'concluido'].includes(input.status)) {
-      await client.query(
-        `insert into odonto.audit_logs (empresa_id,usuario_id,entidade,entidade_id,acao,payload)
-         values ($1,$2,'agenda_eventos',$3,'conclusao_procedimento',$4::jsonb)`,
-        [auth.empresaId, auth.usuarioId, id, JSON.stringify({ statusAnterior: current, statusNovo: input.status })],
-      );
-      await scheduleAutomaticOrthodonticReturn(client, auth, id);
+      await recordAppointmentCompletion(client, auth, id, current, input.status);
     }
-  });
+}
+
+async function recordAppointmentCompletion(
+  client: PoolClient, auth: AuthContext, id: string, previous: ScheduleStatus, status: ScheduleStatus, paymentId?: string,
+) {
+  await client.query(
+    `insert into odonto.audit_logs (empresa_id,usuario_id,entidade,entidade_id,acao,payload)
+     values ($1,$2,'agenda_eventos',$3,'conclusao_procedimento',$4::jsonb)`,
+    [auth.empresaId, auth.usuarioId, id, JSON.stringify({ statusAnterior: previous, statusNovo: status,
+      ...(paymentId ? { origem: 'recebimento', recebimentoId: paymentId } : {}) })],
+  );
+  await scheduleAutomaticOrthodonticReturn(client, auth, id);
+}
+
+export async function completeAppointmentFromReceipt(
+  client: PoolClient, auth: AuthContext, eventId: string, current: ScheduleStatus, paymentId: string, receivedAt?: string | null,
+) {
+  if (!['agendado', 'confirmado', 'em_espera', 'atrasado', 'em_atendimento'].includes(current)) return false;
+  const updated = await client.query(`update odonto.agenda_eventos ae
+    set status='atendido', fim_atendimento_em=now(), justificativa_status=null, updated_by=$3
+    where ae.id=$1 and ae.empresa_id=$2
+      and (ae.inicio_em at time zone 'America/Sao_Paulo')::date <=
+          (least(coalesce($4::timestamptz, now()), now()) at time zone 'America/Sao_Paulo')::date
+      and not exists (select 1 from odonto.agenda_evento_procedimentos ap
+        where ap.empresa_id=ae.empresa_id and ap.agenda_evento_id=ae.id
+          and ap.extracao and ap.status not in ('cancelado','suspenso'))`,
+  [eventId, auth.empresaId, auth.usuarioId, receivedAt ?? null]);
+  if (!updated.rowCount) return false;
+  await client.query(`insert into odonto.agenda_evento_status_historico
+    (empresa_id, agenda_evento_id, status_anterior, status_novo, justificativa, created_by)
+    values ($1,$2,$3,'atendido','Atendimento concluido automaticamente apos recebimento.',$4)`,
+  [auth.empresaId, eventId, current, auth.usuarioId]);
+  await recordAppointmentCompletion(client, auth, eventId, current, 'atendido', paymentId);
+  return true;
 }
 
 export async function listReturnAlerts(auth: AuthContext, input: ReturnAlertQuery) {

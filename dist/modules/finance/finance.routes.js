@@ -65,8 +65,10 @@ router.post('/orcamentos/:id/recebimentos', (0, permissions_1.requirePermission)
     const { id } = receivables_schemas_1.quoteReceiptParamsSchema.parse(req.params);
     const recebimento = await (0, receivables_service_1.receiveQuote)(req.auth, id, receivables_schemas_1.quoteReceiptSchema.parse(req.body));
     const pending = 'pendenteAprovacao' in recebimento && recebimento.pendenteAprovacao;
+    const completed = 'atendimentoConcluido' in recebimento && recebimento.atendimentoConcluido;
     res.status(pending ? 202 : 201).json({ success: true, recebimento,
-        message: pending ? 'Recebimento retroativo enviado para autorizacao.' : 'Recebimento registrado.' });
+        message: pending ? 'Recebimento retroativo enviado para autorizacao.'
+            : completed ? 'Recebimento registrado e atendimento concluido.' : 'Recebimento registrado.' });
 }));
 router.post('/recebimentos/:id/estorno', (0, permissions_1.requirePermission)('financeiro.recebimentos.estornar'), (0, async_handler_1.asyncHandler)(async (req, res) => {
     const { id } = receivables_schemas_1.paymentReversalParamsSchema.parse(req.params);
