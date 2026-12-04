@@ -28,6 +28,7 @@ const dental_documents_1 = require("../dental/dental-documents");
 const node_crypto_1 = require("node:crypto");
 const promises_1 = __importDefault(require("node:fs/promises"));
 const node_path_1 = __importDefault(require("node:path"));
+const quote_titles_1 = require("../finance/quote-titles");
 const env_1 = require("../../config/env");
 const pool_1 = require("../../database/pool");
 const dental_rules_1 = require("../dental/dental.rules");
@@ -160,16 +161,21 @@ async function listPatientQuotes(auth, patientId) {
 }
 async function updateQuoteItemStatus(auth, patientId, quoteId, itemId, status) {
     (0, dental_rules_1.assertClinical)(auth);
-    const extraction = await (0, pool_1.query)(`select 1 from odonto.orcamento_itens i join odonto.orcamentos o on o.id=i.orcamento_id and o.empresa_id=i.empresa_id where i.id=$1 and o.id=$2 and o.empresa_id=$3 and o.paciente_id=$4 and (i.extracao or i.status='concluido')`, [itemId, quoteId, auth.empresaId, patientId]);
-    if (extraction.rowCount)
-        throw (0, http_error_1.badRequest)('Extrações devem ser concluidas pelo atendimento com confirmacao dos dentes.');
-    const result = await (0, pool_1.query)(`update odonto.orcamento_itens oi set status = $5::odonto.procedimento_planejamento_status
+    await (0, pool_1.transaction)(async (client) => {
+        await client.query('select id from odonto.orcamentos where id=$1 and empresa_id=$2 and paciente_id=$3 for update', [quoteId, auth.empresaId, patientId]);
+        if (await (0, quote_titles_1.hasCompletedQuoteAppointment)(client, auth, quoteId))
+            throw (0, http_error_1.conflict)('O orcamento esta vinculado a um atendimento concluido.');
+        const extraction = await client.query(`select 1 from odonto.orcamento_itens i join odonto.orcamentos o on o.id=i.orcamento_id and o.empresa_id=i.empresa_id where i.id=$1 and o.id=$2 and o.empresa_id=$3 and o.paciente_id=$4 and (i.extracao or i.status='concluido')`, [itemId, quoteId, auth.empresaId, patientId]);
+        if (extraction.rowCount)
+            throw (0, http_error_1.badRequest)('Extrações devem ser concluidas pelo atendimento com confirmacao dos dentes.');
+        const result = await client.query(`update odonto.orcamento_itens oi set status = $5::odonto.procedimento_planejamento_status
       from odonto.orcamentos o
       where oi.id = $1 and oi.orcamento_id = o.id and o.id = $2
         and o.paciente_id = $3 and o.empresa_id = $4`, [itemId, quoteId, patientId, auth.empresaId, status]);
-    if (!result.rowCount) {
-        throw (0, http_error_1.notFound)('Procedimento do orcamento nao encontrado.');
-    }
+        if (!result.rowCount) {
+            throw (0, http_error_1.notFound)('Procedimento do orcamento nao encontrado.');
+        }
+    });
 }
 async function duplicatePatientQuote(auth, patientId, quoteId, reason) {
     return (0, pool_1.transaction)(async (client) => {

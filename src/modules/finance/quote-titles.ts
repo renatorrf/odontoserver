@@ -2,6 +2,24 @@ import { PoolClient } from 'pg';
 import { AuthContext } from '../../types/public';
 import { conflict } from '../../utils/http-error';
 
+export const completedQuoteAppointmentSql = (company: string, quote: string) =>
+  `exists (select 1 from odonto.agenda_eventos ae where ae.empresa_id=${company}
+    and ae.orcamento_id=${quote} and ae.status in ('atendido','concluido'))`;
+
+export async function hasCompletedQuoteAppointment(client: PoolClient, auth: AuthContext, quoteId: string) {
+  const { rows: [row] } = await client.query<{ locked: boolean }>(
+    `select ${completedQuoteAppointmentSql('$1', '$2')} as locked`, [auth.empresaId, quoteId],
+  );
+  return row.locked;
+}
+
+export async function assertQuoteEditable(client: PoolClient, auth: AuthContext, quoteId: string) {
+  if (await hasCompletedQuoteAppointment(client, auth, quoteId)) {
+    throw conflict('O orcamento esta vinculado a um atendimento concluido.');
+  }
+  await assertNoQuoteReceipts(client, auth, quoteId);
+}
+
 export async function hasActiveQuoteReceipts(client: PoolClient, auth: AuthContext, quoteId: string) {
   const active = await client.query(`select 1 from odonto.paciente_financeiro_lancamentos f
     join odonto.paciente_financeiro_pagamentos p on p.lancamento_id=f.id and p.empresa_id=f.empresa_id

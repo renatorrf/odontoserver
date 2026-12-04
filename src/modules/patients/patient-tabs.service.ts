@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PoolClient } from 'pg';
+import { hasCompletedQuoteAppointment } from '../finance/quote-titles';
 import { env } from '../../config/env';
 import { query, transaction } from '../../database/pool';
 import { AuthContext } from '../../types/public';
@@ -203,9 +204,12 @@ export async function updateQuoteItemStatus(
   status: string,
 ) {
   assertClinical(auth);
-  const extraction = await query(`select 1 from odonto.orcamento_itens i join odonto.orcamentos o on o.id=i.orcamento_id and o.empresa_id=i.empresa_id where i.id=$1 and o.id=$2 and o.empresa_id=$3 and o.paciente_id=$4 and (i.extracao or i.status='concluido')`,[itemId,quoteId,auth.empresaId,patientId]);
+  await transaction(async (client) => {
+  await client.query('select id from odonto.orcamentos where id=$1 and empresa_id=$2 and paciente_id=$3 for update', [quoteId,auth.empresaId,patientId]);
+  if (await hasCompletedQuoteAppointment(client, auth, quoteId)) throw conflict('O orcamento esta vinculado a um atendimento concluido.');
+  const extraction = await client.query(`select 1 from odonto.orcamento_itens i join odonto.orcamentos o on o.id=i.orcamento_id and o.empresa_id=i.empresa_id where i.id=$1 and o.id=$2 and o.empresa_id=$3 and o.paciente_id=$4 and (i.extracao or i.status='concluido')`,[itemId,quoteId,auth.empresaId,patientId]);
   if (extraction.rowCount) throw badRequest('Extrações devem ser concluidas pelo atendimento com confirmacao dos dentes.');
-  const result = await query(
+  const result = await client.query(
     `update odonto.orcamento_itens oi set status = $5::odonto.procedimento_planejamento_status
       from odonto.orcamentos o
       where oi.id = $1 and oi.orcamento_id = o.id and o.id = $2
@@ -215,6 +219,7 @@ export async function updateQuoteItemStatus(
   if (!result.rowCount) {
     throw notFound('Procedimento do orcamento nao encontrado.');
   }
+  });
 }
 
 export async function duplicatePatientQuote(auth: AuthContext, patientId: string, quoteId: string, reason?: string) {

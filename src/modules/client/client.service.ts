@@ -11,7 +11,7 @@ interface ClientAppointmentRow {
   id: string;
   inicio_em: Date;
   fim_em: Date;
-  status: 'agendado' | 'confirmado' | 'atrasado';
+  status: 'agendado' | 'confirmado' | 'atrasado' | 'em_espera' | 'em_atendimento' | 'atendido' | 'concluido' | 'faltou' | 'cancelado';
   profissional_id: string;
   profissional_nome: string;
   profissional_cor: string | null;
@@ -31,6 +31,7 @@ function assertPatient(auth: AuthContext): asserts auth is AuthContext & { pacie
 }
 
 function mapClientAppointment(row: ClientAppointmentRow) {
+  const canConfirm = ['agendado', 'confirmado', 'atrasado'].includes(row.status) && row.fim_em.getTime() >= Date.now();
   return {
     id: row.id,
     inicioEm: row.inicio_em.toISOString(),
@@ -40,8 +41,8 @@ function mapClientAppointment(row: ClientAppointmentRow) {
     profissionalNome: row.profissional_nome,
     profissionalCor: row.profissional_cor,
     retornoOrtodontico: row.retorno_ortodontico,
-    confirmacaoNecessaria: !row.paciente_confirmou_em && row.fim_em.getTime() >= Date.now(),
-    podeRemarcar: row.retorno_ortodontico && !row.proposta && row.status !== 'atrasado',
+    confirmacaoNecessaria: canConfirm && !row.paciente_confirmou_em,
+    podeRemarcar: canConfirm && row.retorno_ortodontico && !row.proposta && row.status !== 'atrasado',
     pacienteConfirmouEm: row.paciente_confirmou_em?.toISOString() ?? null,
     atrasoMinutos: row.profissional_atraso_minutos,
     trocaSolicitada: Boolean(row.solicitacao_troca_em),
@@ -231,8 +232,10 @@ export async function listClientAppointments(auth: AuthContext) {
       where ae.empresa_id = $1
         and ae.paciente_id = $2
         and ae.tipo = 'consulta'
-        and ae.status in ('agendado', 'confirmado','atrasado')
-        and (ae.fim_em >= now() or pr.proposta is not null)
+        and ((ae.status in ('agendado','confirmado','atrasado') and (ae.fim_em >= now() or pr.proposta is not null))
+          or ae.status in ('em_espera','em_atendimento')
+          or (ae.status in ('atendido','concluido','faltou','cancelado')
+            and ae.inicio_em >= date_trunc('day', now() at time zone 'America/Sao_Paulo') at time zone 'America/Sao_Paulo'))
       group by ae.id, p.nome, p.cor_agenda,pr.proposta
       order by ae.inicio_em
       limit 50

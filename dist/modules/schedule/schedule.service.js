@@ -551,11 +551,13 @@ async function updateEvent(auth, id, input) {
         let rescheduled = false;
         let professionalChanged = false;
         await (0, pool_1.transaction)(async (client) => {
-            const existing = await client.query('select id, inicio_em::text, fim_em::text, dia_inteiro, tipo::text, paciente_id, profissional_id, orcamento_id, observacoes_procedimentos from odonto.agenda_eventos where id = $1 and empresa_id = $2 limit 1 for update', [id, auth.empresaId]);
+            const existing = await client.query('select id, status::text, inicio_em::text, fim_em::text, dia_inteiro, tipo::text, paciente_id, profissional_id, orcamento_id, observacoes_procedimentos from odonto.agenda_eventos where id = $1 and empresa_id = $2 limit 1 for update', [id, auth.empresaId]);
             if (!existing.rowCount) {
                 throw (0, http_error_1.notFound)('Agendamento nao encontrado.');
             }
             const previous = existing.rows[0];
+            if (['atendido', 'concluido'].includes(previous.status))
+                throw (0, http_error_1.conflict)('Este atendimento ja foi concluido e nao pode ser editado.');
             await (0, quote_titles_1.assertNoQuoteReceipts)(client, auth, previous.orcamento_id);
             const eventInput = await resolveEventPatient(client, auth, input);
             const { patientName, patientWhatsapp } = await validateReferences(client, auth, eventInput);
@@ -661,8 +663,12 @@ async function updateEventStatusInTransaction(client, auth, id, input, channel) 
     if (input.status === 'cancelado' || input.status === 'faltou') {
         await (0, quote_titles_1.assertNoQuoteReceipts)(client, auth, currentResult.rows[0].orcamento_id);
     }
-    if (['atendido', 'concluido'].includes(input.status))
+    if (['atendido', 'concluido'].includes(input.status)) {
+        const quoteId = currentResult.rows[0].orcamento_id;
+        if (quoteId)
+            await client.query('select id from odonto.orcamentos where id=$1 and empresa_id=$2 for update', [quoteId, auth.empresaId]);
         await (0, dental_service_1.completeExtractions)(client, auth, id, input.extracoes);
+    }
     await client.query(`update odonto.agenda_eventos set
          status = $3::odonto.agenda_evento_status,
          confirmado_em = case when $3::text = 'confirmado' then now() else confirmado_em end,

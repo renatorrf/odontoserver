@@ -115,7 +115,8 @@ export async function professionalAgenda(auth: AuthContext, day: string, days: n
       ) extraction on true
       where ae.empresa_id=$1 and ae.profissional_id=$2
         and (ae.tipo='consulta' or ae.ausencia_profissional) and ae.status<>'cancelado'
-        and (not $5::boolean or ae.status in ('atendido','concluido'))
+        and (($5::boolean and ae.status in ('atendido','concluido'))
+          or (not $5::boolean and ae.status in ('agendado','confirmado','atrasado','em_espera','em_atendimento')))
         and ae.inicio_em < (($3::date+$4::int)::timestamp at time zone 'America/Sao_Paulo')
         and ae.fim_em > ($3::date::timestamp at time zone 'America/Sao_Paulo')
       order by case when $5::boolean then ae.inicio_em end desc,ae.inicio_em,ae.id limit 300`, [auth.empresaId,professional.id,day,days,history]);

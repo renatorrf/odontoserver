@@ -10,7 +10,7 @@ import { createOrLinkMinimalPatient } from '../patients/patient.service';
 import { validateProfessionalSlot } from '../schedule/availability.service';
 import { sendScheduleNotification } from '../schedule/schedule-notification.service';
 import { getEvent } from '../schedule/schedule.service';
-import { syncUnpaidQuoteTitle, assertQuoteCompositionEditable, assertNoQuoteReceipts, hasActiveQuoteReceipts, readQuoteComposition } from '../finance/quote-titles';
+import { syncUnpaidQuoteTitle, assertQuoteCompositionEditable, assertQuoteEditable, completedQuoteAppointmentSql, hasCompletedQuoteAppointment, hasActiveQuoteReceipts, readQuoteComposition } from '../finance/quote-titles';
 import { QuoteListQuery, QuotePayload, QuoteScheduleInput, QuoteSendInput, QuoteStatusInput } from './commercial.schemas';
 
 type NotificationStatus = 'pendente' | 'enviada' | 'falhou';
@@ -38,6 +38,7 @@ interface QuoteRow {
   total: string;
   quantidade_itens: string;
   agenda_evento_id: string | null;
+  atendimento_concluido: boolean;
   valor_pago: string;
   profissional_nome: string | null;
   valor_cortesias: string;
@@ -108,6 +109,7 @@ function quoteSelect(): string {
              where fl.empresa_id = o.empresa_id and fl.orcamento_id = o.id and pg.estornado_em is null), 0)
              + coalesce((select sum(fl.boleto_juros) from odonto.paciente_financeiro_lancamentos fl
                where fl.empresa_id=o.empresa_id and fl.orcamento_id=o.id and fl.status<>'cancelado'),0) as acrescimos
+           ,${completedQuoteAppointmentSql('o.empresa_id', 'o.id')} as atendimento_concluido
            ,(select ae.id from odonto.agenda_eventos ae
               where ae.empresa_id = o.empresa_id and ae.orcamento_id = o.id and ae.status <> 'cancelado'
               order by ae.created_at desc limit 1) as agenda_evento_id
@@ -146,6 +148,7 @@ function mapQuote(row: QuoteRow) {
     total: Number(row.total),
     quantidadeItens: Number(row.quantidade_itens),
     agendaEventoId: row.agenda_evento_id,
+    atendimentoConcluido: row.atendimento_concluido,
     valorPago: Number(row.valor_pago),
     profissionalNome: row.profissional_nome,
     valorCortesias: Number(row.valor_cortesias),
@@ -394,7 +397,7 @@ export async function updateQuote(auth: AuthContext, quoteId: string, input: Quo
     if (!current.rowCount) {
       throw notFound('Orcamento nao encontrado.');
     }
-    await assertNoQuoteReceipts(client, auth, quoteId);
+    await assertQuoteEditable(client, auth, quoteId);
     const before = await readQuoteComposition(client, auth, quoteId);
     const linked = await client.query('select 1 from odonto.agenda_eventos where empresa_id=$1 and orcamento_id=$2 limit 1', [auth.empresaId,quoteId]);
     if (current.rows[0].paciente_id !== (input.pacienteId ?? null)) {
@@ -450,7 +453,7 @@ export async function updateQuoteStatus(auth: AuthContext, quoteId: string, inpu
     const current = await client.query<{ status: string }>(
       'select status::text from odonto.orcamentos where id = $1 and empresa_id = $2 for update', [quoteId, auth.empresaId]);
     if (!current.rowCount) throw notFound('Orcamento nao encontrado.');
-    await assertNoQuoteReceipts(client, auth, quoteId);
+    await assertQuoteEditable(client, auth, quoteId);
     await client.query(`
       update odonto.orcamentos
          set status = $3::odonto.orcamento_status, motivo_nao_aprovacao = $4, updated_by = $5,
@@ -559,7 +562,7 @@ export async function sendQuote(auth: AuthContext, quoteId: string, input: Quote
       ) values ($1, $2, $3, $4, $5::varchar[], $6, $7, $8)`,
       [auth.empresaId, quote.paciente_id, quote.id, message, channels, appStatus, whatsappStatus, auth.usuarioId],
     );
-    if (!(await hasActiveQuoteReceipts(client, auth, quote.id))) {
+    if (!(await hasActiveQuoteReceipts(client, auth, quote.id)) && !(await hasCompletedQuoteAppointment(client, auth, quote.id))) {
       await client.query(
         `update odonto.orcamentos set status = 'enviado', enviado_em = now(), updated_by = $3
           where id = $1 and empresa_id = $2`,
@@ -596,7 +599,7 @@ export async function approveAndScheduleQuote(auth: AuthContext, quoteId: string
       );
       const quote = quoteResult.rows[0];
       if (!quote) throw notFound('Orcamento nao encontrado.');
-      await assertNoQuoteReceipts(client, auth, quoteId);
+      await assertQuoteEditable(client, auth, quoteId);
       if (['cancelado', 'expirado'].includes(quote.status)) {
         throw badRequest('Este orcamento nao pode ser aprovado.');
       }

@@ -756,8 +756,8 @@ export async function updateEvent(auth: AuthContext, id: string, input: Schedule
     let rescheduled = false;
     let professionalChanged = false;
     await transaction(async (client) => {
-      const existing = await client.query<ExistingPeriod & { orcamento_id: string | null; observacoes_procedimentos: string | null }>(
-        'select id, inicio_em::text, fim_em::text, dia_inteiro, tipo::text, paciente_id, profissional_id, orcamento_id, observacoes_procedimentos from odonto.agenda_eventos where id = $1 and empresa_id = $2 limit 1 for update',
+      const existing = await client.query<ExistingPeriod & { status: ScheduleStatus; orcamento_id: string | null; observacoes_procedimentos: string | null }>(
+        'select id, status::text, inicio_em::text, fim_em::text, dia_inteiro, tipo::text, paciente_id, profissional_id, orcamento_id, observacoes_procedimentos from odonto.agenda_eventos where id = $1 and empresa_id = $2 limit 1 for update',
         [id, auth.empresaId],
       );
       if (!existing.rowCount) {
@@ -765,6 +765,7 @@ export async function updateEvent(auth: AuthContext, id: string, input: Schedule
       }
 
       const previous = existing.rows[0];
+      if (['atendido','concluido'].includes(previous.status)) throw conflict('Este atendimento ja foi concluido e nao pode ser editado.');
       await assertNoQuoteReceipts(client, auth, previous.orcamento_id);
       const eventInput = await resolveEventPatient(client, auth, input);
       const { patientName, patientWhatsapp } = await validateReferences(client, auth, eventInput);
@@ -889,7 +890,11 @@ export async function updateEventStatusInTransaction(
     if (input.status === 'cancelado' || input.status === 'faltou') {
       await assertNoQuoteReceipts(client, auth, currentResult.rows[0].orcamento_id);
     }
-    if (['atendido','concluido'].includes(input.status)) await completeExtractions(client,auth,id,input.extracoes);
+    if (['atendido','concluido'].includes(input.status)) {
+      const quoteId = currentResult.rows[0].orcamento_id;
+      if (quoteId) await client.query('select id from odonto.orcamentos where id=$1 and empresa_id=$2 for update', [quoteId, auth.empresaId]);
+      await completeExtractions(client,auth,id,input.extracoes);
+    }
     await client.query(
       `update odonto.agenda_eventos set
          status = $3::odonto.agenda_evento_status,
