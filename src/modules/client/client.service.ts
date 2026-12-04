@@ -267,7 +267,7 @@ export async function confirmClientAppointment(auth: AuthContext, id: string, ve
         where id = $1 and empresa_id = $2 and paciente_id = $3`,
       [id, auth.empresaId, auth.pacienteId, auth.usuarioId],
     );
-    await queueAppointmentPush(client,id,'dentista','Um paciente confirmou presença. Consulte sua agenda.',appointment.fim_em.toISOString());
+    await queueAppointmentPush(client,id,'dentista','Um paciente confirmou presença. Consulte sua agenda.',appointment.fim_em.toISOString(),'Presença confirmada');
     await client.query(
       `insert into odonto.notificacoes (
          empresa_id, paciente_id, agenda_evento_id, canal, tipo, titulo, mensagem,

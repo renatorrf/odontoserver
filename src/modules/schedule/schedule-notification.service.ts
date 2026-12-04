@@ -1,6 +1,6 @@
 import { query, transaction } from '../../database/pool';
 import { sendAppointmentWhatsApp } from '../../services/whatsapp.service';
-import { queueAppointmentPush } from '../portal-push/push.service';
+import { processPushQueue, queueAppointmentPush } from '../portal-push/push.service';
 
 type NotificationKind =
   | 'confirmacao_agendamento'
@@ -42,11 +42,11 @@ function contentFor(event: NotificationEventRow, kind: NotificationKind) {
   const procedures = event.procedimentos.join(', ');
   const isOrthodonticReminder = kind === 'lembrete_retorno_tres_dias';
   const title = kind === 'lembrete_duas_horas'
-    ? 'Seu atendimento comeca em 2 horas'
+    ? 'Seu atendimento começa em 2 horas'
     : kind === 'remarcacao_agendamento'
       ? 'Consulta remarcada'
       : isOrthodonticReminder
-        ? 'Retorno ortodontico em 3 dias'
+        ? 'Retorno ortodôntico em 3 dias'
         : 'Consulta agendada';
   const action = kind === 'lembrete_duas_horas'
     ? 'Lembramos que seu atendimento acontece hoje'
@@ -62,7 +62,7 @@ function contentFor(event: NotificationEventRow, kind: NotificationKind) {
     date: dateText,
     time: timeText,
     procedures,
-    message: `${action} para ${dateText}, as ${timeText}, com ${event.profissional_nome}. Procedimentos: ${procedures}.`,
+    message: `${action} para ${dateText}, às ${timeText}, com ${event.profissional_nome}.${procedures ? ` Procedimentos: ${procedures}.` : ''}`,
   };
 }
 
@@ -76,11 +76,12 @@ export async function sendScheduleNotification(
             pct.celular, pct.celular_pais, p.nome as profissional_nome, ae.inicio_em::text,
             ae.status::text,
             ae.notificar_aplicativo, ae.notificar_whatsapp,
-            array_agg(aep.descricao order by aep.descricao) as procedimentos
+            coalesce(array_agg(aep.descricao order by aep.descricao)
+              filter (where aep.id is not null), array[]::varchar[]) as procedimentos
        from odonto.agenda_eventos ae
        inner join odonto.pacientes pac on pac.id = ae.paciente_id and pac.empresa_id = ae.empresa_id
        inner join odonto.profissionais p on p.id = ae.profissional_id and p.empresa_id = ae.empresa_id
-       inner join odonto.agenda_evento_procedimentos aep on aep.agenda_evento_id = ae.id and aep.empresa_id = ae.empresa_id
+       left join odonto.agenda_evento_procedimentos aep on aep.agenda_evento_id = ae.id and aep.empresa_id = ae.empresa_id
        left join odonto.paciente_contatos pct on pct.paciente_id = pac.id
       where ae.id = $1 and ae.tipo = 'consulta' and ae.status in ('agendado', 'confirmado')
       group by ae.id, pac.id, pac.nome, pct.celular, pct.celular_pais, p.nome
@@ -91,6 +92,7 @@ export async function sendScheduleNotification(
   if (!event) return [];
 
   const content = contentFor(event, kind);
+  const newOrChanged = kind === 'confirmacao_agendamento' || kind === 'remarcacao_agendamento';
   const notifications: Array<{ canal: 'aplicativo' | 'whatsapp'; status: NotificationStatus; erro: string | null }> = [];
   let whatsappStatus: NotificationStatus | null = null;
   let whatsappProviderId: string | null = null;
@@ -118,6 +120,11 @@ export async function sendScheduleNotification(
   }
 
   await transaction(async (client) => {
+    if (newOrChanged) {
+      await queueAppointmentPush(client, event.id, 'dentista',
+        `Atendimento em ${content.date}, às ${content.time}. Confira sua agenda.`, undefined,
+        kind === 'confirmacao_agendamento' ? 'Novo atendimento' : 'Atendimento remarcado');
+    }
     if (event.notificar_aplicativo) {
       await client.query(
         `insert into odonto.notificacoes (
@@ -128,8 +135,8 @@ export async function sendScheduleNotification(
       );
       notifications.push({ canal: 'aplicativo', status: 'enviada', erro: null });
       await queueAppointmentPush(client, event.id, 'paciente',
-        kind.startsWith('lembrete') ? 'Você tem um atendimento próximo. Consulte sua agenda.' : 'Há uma atualização na sua agenda.',
-        event.inicio_em);
+        `Atendimento em ${content.date}, às ${content.time}. Abra o portal para ver os detalhes.`,
+        newOrChanged ? undefined : event.inicio_em, content.title);
     }
     if (whatsappStatus) {
       await client.query(
@@ -144,5 +151,6 @@ export async function sendScheduleNotification(
       notifications.push({ canal: 'whatsapp', status: whatsappStatus, erro: whatsappError });
     }
   });
+  if (newOrChanged) await processPushQueue(event.id).catch(() => console.error('appointment push dispatch failed'));
   return notifications;
 }

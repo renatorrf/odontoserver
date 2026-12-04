@@ -28,7 +28,10 @@ export async function queueAppointmentPush(
   profile: PushProfile,
   message: string,
   expires?: string,
+  title?: string,
 ) {
+  // Keep compatibility with queued messages that predate custom titles.
+  const queuedMessage = title ? `${title}\n${message}`.slice(0, 160) : message;
   await client.query(`
     insert into odonto.portal_push_fila (inscricao_id,evento_id,versao_horario,mensagem,expira_em)
     select s.id,e.id,e.versao_horario,$3,least(coalesce($4::timestamptz,'infinity'),now()+interval '12 hours')
@@ -38,11 +41,12 @@ export async function queueAppointmentPush(
       join odonto.portal_push_inscricoes s on s.empresa_id=e.empresa_id and s.perfil=$2
        and s.usuario_id=case when $2='paciente' then p.usuario_id else pr.usuario_id end
      where e.id=$1 and coalesce($4::timestamptz,'infinity')>now()
-  `, [eventId, profile, message, expires ?? null]);
+  `, [eventId, profile, queuedMessage, expires ?? null]);
 }
 
 interface Delivery {
   id: string;
+  evento_id: string;
   inscricao_id: string;
   endpoint: string;
   p256dh: string;
@@ -69,7 +73,7 @@ export async function processPushQueue(eventId?: string, profile?: PushProfile) 
       update odonto.portal_push_fila f set tentar_em=now()+interval '2 minutes', tentativas=f.tentativas+1
         from jobs where f.id=jobs.id returning f.*
     )
-    select f.id,f.inscricao_id,s.endpoint,s.p256dh,s.segredo,s.perfil,f.mensagem,f.tentativas,
+    select f.id,f.evento_id,f.inscricao_id,s.endpoint,s.p256dh,s.segredo,s.perfil,f.mensagem,f.tentativas,
            greatest(floor(extract(epoch from f.expira_em-now())),0)::int as ttl
       from claimed f join odonto.portal_push_inscricoes s on s.id=f.inscricao_id
       join odonto.agenda_eventos e on e.id=f.evento_id and e.empresa_id=s.empresa_id
@@ -89,14 +93,17 @@ export async function processPushQueue(eventId?: string, profile?: PushProfile) 
       return;
     }
     const url = delivery.perfil === 'paciente' ? '/cliente' : '/profissional';
+    const separator = delivery.mensagem.indexOf('\n');
+    const title = separator < 0 ? 'Agenda Odonto' : delivery.mensagem.slice(0, separator);
+    const body = separator < 0 ? delivery.mensagem : delivery.mensagem.slice(separator + 1);
     try {
       await webPush.sendNotification(
         { endpoint: delivery.endpoint, keys: { auth: delivery.segredo, p256dh: delivery.p256dh } },
         JSON.stringify({ notification: {
-          title: 'Odonto', body: delivery.mensagem, icon: '/icons/icon-192x192.png', tag: 'odonto-agenda',
+          title, body, icon: '/icons/icon-192x192.png', tag: `odonto-${delivery.evento_id}`,
           data: { onActionClick: { default: { operation: 'navigateLastFocusedOrOpen', url } } },
         } }),
-        { vapidDetails, TTL: delivery.ttl, timeout: 5_000, topic: 'odonto-agenda' },
+        { vapidDetails, TTL: delivery.ttl, timeout: 5_000, topic: delivery.evento_id.replace(/-/g, '') },
       );
       await query('delete from odonto.portal_push_fila where id=$1', [delivery.id]);
     } catch (error: unknown) {

@@ -210,7 +210,7 @@ async function confirmClientAppointment(auth, id, version) {
               confirmado_em=coalesce(confirmado_em,now()), paciente_confirmou_em=now(),
               lembrete_duas_horas_habilitado=true, notificar_aplicativo=true, updated_by = $4
         where id = $1 and empresa_id = $2 and paciente_id = $3`, [id, auth.empresaId, auth.pacienteId, auth.usuarioId]);
-        await (0, push_service_1.queueAppointmentPush)(client, id, 'dentista', 'Um paciente confirmou presença. Consulte sua agenda.', appointment.fim_em.toISOString());
+        await (0, push_service_1.queueAppointmentPush)(client, id, 'dentista', 'Um paciente confirmou presença. Consulte sua agenda.', appointment.fim_em.toISOString(), 'Presença confirmada');
         await client.query(`insert into odonto.notificacoes (
          empresa_id, paciente_id, agenda_evento_id, canal, tipo, titulo, mensagem,
          destinatario, status_envio, enviada_em, created_by
