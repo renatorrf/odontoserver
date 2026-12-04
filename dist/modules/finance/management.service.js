@@ -12,6 +12,7 @@ exports.getOperationalCost = getOperationalCost;
 exports.saveOperationalCostConfig = saveOperationalCostConfig;
 exports.getSimplifiedDre = getSimplifiedDre;
 exports.getOperationalResults = getOperationalResults;
+const procedure_margin_1 = require("./procedure-margin");
 const pool_1 = require("../../database/pool");
 const http_error_1 = require("../../utils/http-error");
 const access_control_service_1 = require("../access/access-control.service");
@@ -533,7 +534,8 @@ async function getSimplifiedDre(auth, input) {
     };
 }
 async function getOperationalResults(auth, input) {
-    const [professionalResult, patientResult, summaryResult] = await Promise.all([
+    const [margemMensal, professionalResult, patientResult, summaryResult] = await Promise.all([
+        (0, procedure_margin_1.getProcedureMargin)(auth.empresaId, input),
         (0, pool_1.query)(`
         select
           p.id as profissional_id, p.nome as profissional_nome, p.cor_agenda as profissional_cor, p.chave_pix,
@@ -600,6 +602,7 @@ async function getOperationalResults(auth, input) {
         ultimaVisita: row.ultima_visita,
     }));
     return {
+        margemMensal,
         profissionais,
         pacientes,
         resumo: {

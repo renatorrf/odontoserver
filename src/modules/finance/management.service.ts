@@ -1,4 +1,5 @@
 import { PoolClient } from 'pg';
+import { getProcedureMargin } from './procedure-margin';
 import { query, transaction } from '../../database/pool';
 import { AuthContext } from '../../types/public';
 import { conflict, forbidden, notFound } from '../../utils/http-error';
@@ -685,7 +686,8 @@ export async function getSimplifiedDre(auth: AuthContext, input: ReportQuery) {
 }
 
 export async function getOperationalResults(auth: AuthContext, input: ReportQuery) {
-  const [professionalResult, patientResult, summaryResult] = await Promise.all([
+  const [margemMensal, professionalResult, patientResult, summaryResult] = await Promise.all([
+    getProcedureMargin(auth.empresaId, input),
     query<{
       profissional_id: string;
       profissional_nome: string;
@@ -777,6 +779,7 @@ export async function getOperationalResults(auth: AuthContext, input: ReportQuer
     ultimaVisita: row.ultima_visita,
   }));
   return {
+    margemMensal,
     profissionais,
     pacientes,
     resumo: {
