@@ -19,6 +19,9 @@ import professionalPortalRoutes from './modules/professional-portal/portal.route
 import pushRoutes from './modules/portal-push/push.routes';
 import { requirePermission, requireWritePermission } from './middlewares/permissions';
 import { HttpError } from './utils/http-error';
+import { platformRoutes, brandingRoutes } from './modules/platform/platform.routes';
+import { clinicBilling } from './modules/platform/billing.routes';
+import { mercadoPagoWebhook } from './modules/platform/mercado-pago';
 
 export const app = express();
 
@@ -39,6 +42,10 @@ app.get('/health', (_req, res) => {
 });
 
 app.use('/api/auth', authRoutes);
+app.use('/api/plataforma', platformRoutes);
+app.use('/api/assinatura', clinicBilling);
+app.use('/api/webhooks/mercado-pago/teste', mercadoPagoWebhook);
+app.use('/api/marca', brandingRoutes);
 app.use(
   '/api/pacientes',
   authenticate,

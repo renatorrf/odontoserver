@@ -25,6 +25,9 @@ const portal_routes_1 = __importDefault(require("./modules/professional-portal/p
 const push_routes_1 = __importDefault(require("./modules/portal-push/push.routes"));
 const permissions_1 = require("./middlewares/permissions");
 const http_error_1 = require("./utils/http-error");
+const platform_routes_1 = require("./modules/platform/platform.routes");
+const billing_routes_1 = require("./modules/platform/billing.routes");
+const mercado_pago_1 = require("./modules/platform/mercado-pago");
 exports.app = (0, express_1.default)();
 exports.app.use((0, cors_1.default)({
     origin: env_1.env.corsOrigin,
@@ -38,6 +41,10 @@ exports.app.get('/health', (_req, res) => {
     });
 });
 exports.app.use('/api/auth', auth_routes_1.default);
+exports.app.use('/api/plataforma', platform_routes_1.platformRoutes);
+exports.app.use('/api/assinatura', billing_routes_1.clinicBilling);
+exports.app.use('/api/webhooks/mercado-pago/teste', mercado_pago_1.mercadoPagoWebhook);
+exports.app.use('/api/marca', platform_routes_1.brandingRoutes);
 exports.app.use('/api/pacientes', auth_1.authenticate, (0, permissions_1.requirePermission)('menu.pacientes'), patient_routes_1.default);
 exports.app.use('/api/profissionais', auth_1.authenticate, (0, permissions_1.requirePermission)('menu.profissionais'), (0, permissions_1.requireWritePermission)('profissionais.editar'), professional_routes_1.default);
 exports.app.use('/api/agenda', auth_1.authenticate, (0, permissions_1.requirePermission)('menu.agenda'), (0, permissions_1.requireWritePermission)('agenda.editar'), schedule_routes_1.default);

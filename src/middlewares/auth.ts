@@ -48,7 +48,8 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
     const current = active.rows[0];
     if (payload.portal === 'profissional') {
       const changePassword = req.baseUrl === '/api/auth' && req.path === '/alterar-senha';
-      const portalRoute = ['/api/portal-profissional','/api/portal-push'].includes(req.baseUrl);
+      const portalRoute = ['/api/portal-profissional','/api/portal-push'].includes(req.baseUrl)
+        || (req.baseUrl === '/api/marca' && req.method === 'GET');
       if (current.perfil !== 'dentista' || (!portalRoute && !changePassword)) {
         next(forbidden('Esta sessao e exclusiva do portal do profissional.'));
         return;
