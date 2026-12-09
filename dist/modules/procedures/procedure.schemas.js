@@ -28,6 +28,7 @@ exports.catalogProcedureSchema = zod_1.z.object({
     custoVariavel: zod_1.z.coerce.number().finite().nonnegative().max(9999999999.99).default(0),
     ativo: zod_1.z.boolean().default(true),
     extracao: zod_1.z.boolean().default(false),
+    emiteContrato: zod_1.z.boolean().optional(),
     formaCobranca: zod_1.z.enum(['POR_DENTE', 'VALOR_UNICO']).default('VALOR_UNICO'),
     tipoEventoOrtodontico: zod_1.z.enum(['NENHUM', 'INSTALACAO', 'MANUTENCAO', 'OUTRO']).default('NENHUM'),
 });

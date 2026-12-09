@@ -23,6 +23,7 @@ interface CatalogProcedureRow {
   custo_variavel: string;
   ativo: boolean;
   extracao: boolean;
+  emite_contrato: boolean;
   forma_cobranca: string;
   tipo_evento_ortodontico: string;
   created_at: string;
@@ -41,6 +42,7 @@ function mapCatalogProcedure(row: CatalogProcedureRow) {
     custoVariavel: Number(row.custo_variavel),
     ativo: row.ativo,
     extracao: row.extracao,
+    emiteContrato: row.emite_contrato,
     formaCobranca: row.forma_cobranca,
     tipoEventoOrtodontico: row.tipo_evento_ortodontico,
     criadoEm: row.created_at,
@@ -56,7 +58,7 @@ export async function listCatalogProcedures(auth: AuthContext, input: CatalogPro
   const search = optionalText(input.search);
   const result = await query<CatalogProcedureRow>(
     `
-      select id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_at, updated_at, extracao, forma_cobranca, tipo_evento_ortodontico
+      select id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_at, updated_at, extracao, forma_cobranca, tipo_evento_ortodontico, emite_contrato
         from odonto.catalogo_procedimentos
        where empresa_id = $1
          and ($2::text is null or odonto.search_text(nome) like '%' || odonto.search_text($2) || '%' or codigo ilike '%' || $2 || '%' or odonto.search_text(categoria) like '%' || odonto.search_text($2) || '%')
@@ -72,7 +74,7 @@ export async function listCatalogProcedures(auth: AuthContext, input: CatalogPro
 export async function getCatalogProcedure(auth: AuthContext, id: string) {
   const result = await query<CatalogProcedureRow>(
     `
-      select id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_at, updated_at, extracao, forma_cobranca, tipo_evento_ortodontico
+      select id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_at, updated_at, extracao, forma_cobranca, tipo_evento_ortodontico, emite_contrato
         from odonto.catalogo_procedimentos
        where id = $1 and empresa_id = $2
        limit 1
@@ -91,8 +93,8 @@ export async function createCatalogProcedure(auth: AuthContext, input: CatalogPr
     const result = await query<{ id: string }>(
       `
         insert into odonto.catalogo_procedimentos (
-          empresa_id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_by, updated_by, extracao, forma_cobranca, tipo_evento_ortodontico
-        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, $13)
+          empresa_id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_by, updated_by, extracao, forma_cobranca, tipo_evento_ortodontico, emite_contrato
+        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, $13, $14)
         returning id
       `,
       [
@@ -105,7 +107,7 @@ export async function createCatalogProcedure(auth: AuthContext, input: CatalogPr
         input.valor,
         input.custoVariavel,
         input.ativo,
-        auth.usuarioId, input.extracao, input.formaCobranca, input.tipoEventoOrtodontico,
+        auth.usuarioId, input.extracao, input.formaCobranca, input.tipoEventoOrtodontico, input.emiteContrato ?? false,
       ],
     );
     return getCatalogProcedure(auth, result.rows[0].id);
@@ -131,7 +133,7 @@ export async function updateCatalogProcedure(auth: AuthContext, id: string, inpu
           valor = $8,
           custo_variavel = $9,
           ativo = $10,
-          updated_by = $11, extracao=$12, forma_cobranca=$13, tipo_evento_ortodontico=$14
+          updated_by = $11, extracao=$12, forma_cobranca=$13, tipo_evento_ortodontico=$14, emite_contrato=coalesce($15, emite_contrato)
         where id = $1 and empresa_id = $2
       `,
       [
@@ -145,7 +147,7 @@ export async function updateCatalogProcedure(auth: AuthContext, id: string, inpu
         input.valor,
         input.custoVariavel,
         input.ativo,
-        auth.usuarioId, input.extracao, input.formaCobranca, input.tipoEventoOrtodontico,
+        auth.usuarioId, input.extracao, input.formaCobranca, input.tipoEventoOrtodontico, input.emiteContrato ?? null,
       ],
     );
     if (!result.rowCount) {

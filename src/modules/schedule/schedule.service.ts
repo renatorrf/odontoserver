@@ -76,6 +76,7 @@ interface EventRow {
   procedimentos: Array<{
     id: string;
     extracao: boolean;
+    emiteContrato?: boolean;
     formaCobranca: string;
     dentes: Tooth[];
     catalogoProcedimentoId: string | null;
@@ -469,7 +470,7 @@ function mapEvent(row: EventRow, auth: AuthContext, canRegisterReceipt: boolean)
     confirmacaoEnvio: row.confirmacao_envio,
     lembreteEnvio: row.lembrete_envio,
     procedimentos: row.procedimentos.map((procedure) => ({
-      id:procedure.id, extracao:procedure.extracao, formaCobranca:procedure.formaCobranca, dentes:procedure.dentes,
+      id:procedure.id, extracao:procedure.extracao, emiteContrato:procedure.emiteContrato, formaCobranca:procedure.formaCobranca, dentes:procedure.dentes,
       catalogoProcedimentoId: procedure.catalogoProcedimentoId,
       descricao: procedure.descricao,
       cortesia: procedure.cortesia,
@@ -578,6 +579,7 @@ const eventSelect = `
   left join lateral (
     select json_agg(json_build_object(
       'id', aep.id, 'extracao', aep.extracao, 'formaCobranca', aep.forma_cobranca,
+      'emiteContrato', coalesce(cp.emite_contrato,false),
       'dentes', coalesce((select json_agg(json_build_object('numero',d.numero_dente,'denticao',d.tipo_denticao) order by d.numero_dente) from odonto.procedimento_dentes d where d.agenda_item_id=aep.id and d.empresa_id=aep.empresa_id),'[]'::json),
       'catalogoProcedimentoId', aep.catalogo_procedimento_id,
       'descricao', aep.descricao,
@@ -589,6 +591,7 @@ const eventSelect = `
       'status', aep.status::text
     ) order by aep.descricao) as procedimentos
       from odonto.agenda_evento_procedimentos aep
+      left join odonto.catalogo_procedimentos cp on cp.id=aep.catalogo_procedimento_id and cp.empresa_id=aep.empresa_id
       left join odonto.orcamento_itens oi on oi.id=aep.orcamento_item_id and oi.empresa_id=aep.empresa_id
      where aep.agenda_evento_id = ae.id and aep.empresa_id = ae.empresa_id
   ) procedure_list on true
@@ -867,8 +870,9 @@ export async function updateEvent(auth: AuthContext, id: string, input: Schedule
 }
 
 export async function transferEvent(auth: AuthContext, id: string, input: {
-  profissionalId:string; profissionalAnteriorId:string|null; inicioEm:string; fimEm:string;
+  profissionalId:string; profissionalAnteriorId:string|null; inicioEm:string; fimEm:string; novoInicioEm?:string;
 }) {
+  let changed = false;
   try {
     await transaction(async client => {
       const {rows:[event]} = await client.query(`select profissional_id, orcamento_id, tipo, status, dia_inteiro,
@@ -879,25 +883,42 @@ export async function transferEvent(auth: AuthContext, id: string, input: {
         throw conflict('O status atual nao permite transferir este agendamento.');
       if (event.profissional_id!==input.profissionalAnteriorId || +new Date(event.inicio_em)!==+new Date(input.inicioEm)
         || +new Date(event.fim_em)!==+new Date(input.fimEm)) throw conflict('A agenda mudou. Atualize e tente novamente.');
+      const start = new Date(input.novoInicioEm ?? event.inicio_em);
+      const movedTime = +start !== +new Date(event.inicio_em);
+      if (!movedTime && event.profissional_id === input.profissionalId) return;
+      const clinicDay = new Intl.DateTimeFormat('sv-SE', { timeZone:'America/Sao_Paulo' });
+      if (movedTime && (event.dia_inteiro || clinicDay.format(start) !== clinicDay.format(new Date(event.inicio_em)))) {
+        throw badRequest('Solte em outro horario do mesmo dia. Eventos de dia inteiro so podem trocar de profissional.');
+      }
+      const end = new Date(+start + (+new Date(event.fim_em) - +new Date(event.inicio_em)));
       if (event.orcamento_id) await client.query('select id from odonto.orcamentos where id=$1 and empresa_id=$2 for update',[event.orcamento_id,auth.empresaId]);
       await assertNoQuoteReceipts(client,auth,event.orcamento_id);
-      await validateProfessionalSlot(client,auth,{profissionalId:input.profissionalId,inicioEm:new Date(event.inicio_em),
-        fimEm:new Date(event.fim_em),diaInteiro:event.dia_inteiro,ignorarEventoId:id});
-      await client.query('update odonto.agenda_eventos set profissional_id=$3,updated_by=$4 where empresa_id=$1 and id=$2',
-        [auth.empresaId,id,input.profissionalId,auth.usuarioId]);
+      await validateProfessionalSlot(client,auth,{profissionalId:input.profissionalId,inicioEm:start,
+        fimEm:end,diaInteiro:event.dia_inteiro,ignorarEventoId:id});
+      await client.query(`update odonto.agenda_eventos set profissional_id=$3,updated_by=$4,inicio_em=$5,fim_em=$6,
+        lembrete_duas_horas_enviado_em=case when $7 then null else lembrete_duas_horas_enviado_em end,
+        lembrete_tres_dias_enviado_em=case when $7 then null else lembrete_tres_dias_enviado_em end
+        where empresa_id=$1 and id=$2`, [auth.empresaId,id,input.profissionalId,auth.usuarioId,start,end,movedTime]);
+      if (movedTime) await client.query(`insert into odonto.agenda_evento_remarcacoes
+        (empresa_id,agenda_evento_id,inicio_anterior,fim_anterior,inicio_novo,fim_novo,created_by)
+        values($1,$2,$3,$4,$5,$6,$7)`, [auth.empresaId,id,event.inicio_em,event.fim_em,start,end,auth.usuarioId]);
       await client.query('update odonto.orcamentos set profissional_id=$3,updated_by=$4 where empresa_id=$1 and id=$2',
         [auth.empresaId,event.orcamento_id,input.profissionalId,auth.usuarioId]);
-      await noteAppointment(client,auth,id,'A clinica transferiu o agendamento para outro profissional.');
+      if (event.profissional_id !== input.profissionalId) {
+        await noteAppointment(client,auth,id,'A clinica transferiu o agendamento para outro profissional.');
+      }
       await client.query(`insert into odonto.audit_logs(empresa_id,usuario_id,entidade,entidade_id,acao,payload)
-        values($1,$2,'agenda_eventos',$3,'transferencia_profissional',$4)`, [auth.empresaId,auth.usuarioId,id,
-        JSON.stringify({anterior:event.profissional_id,novo:input.profissionalId})]);
+        values($1,$2,'agenda_eventos',$3,$4,$5)`, [auth.empresaId,auth.usuarioId,id,
+        movedTime ? 'remarcacao_agenda_diaria' : 'transferencia_profissional',
+        JSON.stringify({anterior:event.profissional_id,novo:input.profissionalId,inicioAnterior:event.inicio_em,inicioNovo:start})]);
+      changed = true;
     });
   } catch(error) {
     if ((error as {code?:string}).code==='23P01') throw conflict('O profissional ja possui um agendamento nesse horario.');
     throw error;
   }
   const event = await getEvent(auth,id);
-  if (event.tipo==='consulta') await sendScheduleNotification(id,'remarcacao_agendamento',auth.usuarioId);
+  if (changed && event.tipo==='consulta') await sendScheduleNotification(id,'remarcacao_agendamento',auth.usuarioId);
   return event;
 }
 

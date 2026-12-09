@@ -2,6 +2,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { query } from '../../database/pool';
 import { asyncHandler } from '../../utils/async-handler';
+import { requirePermission } from '../../middlewares/permissions';
+import { getAppointmentContracts } from './appointment-contracts';
+import { issueContractSignature } from './contract-signatures';
 import {
   availabilityQuerySchema,
   eventIdSchema,
@@ -36,10 +39,33 @@ router.get('/colunas-dia', asyncHandler(async (req, res) => {
   res.json({ horarios:rows });
 }));
 
+router.get('/eventos/:id/contratos', requirePermission('agenda.editar'), requirePermission('menu.pacientes'), asyncHandler(async (req,res) => {
+  const {id}=eventIdSchema.parse(req.params);
+  res.set('Cache-Control','no-store').json(await getAppointmentContracts(req.auth!,id));
+}));
+
+router.post('/eventos/:id/contratos/assinatura', requirePermission('agenda.editar'), requirePermission('menu.pacientes'), asyncHandler(async (req,res) => {
+  const { id } = eventIdSchema.parse(req.params);
+  const { modeloId } = z.object({ modeloId:z.string().min(1).max(100) }).parse(req.body);
+  res.set('Cache-Control','no-store').status(201).json(await issueContractSignature(req.auth!,id,modeloId));
+}));
+
+router.get('/eventos/:id/contratos/assinatura/:requestId', requirePermission('agenda.editar'), requirePermission('menu.pacientes'), asyncHandler(async (req,res) => {
+  const { id, requestId } = eventIdSchema.extend({ requestId:z.string().uuid() }).parse(req.params);
+  const { rows:[record] } = await query(`select case when assinado_em is not null then 'assinado'
+    when expira_em<=now() or revogado_em is not null or tentativas>=5 then 'indisponivel'
+    else 'aguardando' end as status from odonto.assinaturas_contratos where empresa_id=$1 and agendamento_id=$2 and id=$3`,
+    [req.auth!.empresaId,id,requestId]);
+  res.set('Cache-Control','no-store');
+  if (!record) { res.status(404).json({ message:'Solicitação não encontrada.' }); return; }
+  res.json(record);
+}));
+
 router.patch('/eventos/:id/profissional', asyncHandler(async (req,res) => {
   const {id} = eventIdSchema.parse(req.params);
   const input = z.object({ profissionalId:z.string().uuid(), profissionalAnteriorId:z.string().uuid().nullable(),
-    inicioEm:z.string().datetime({offset:true}), fimEm:z.string().datetime({offset:true}) }).parse(req.body);
+    inicioEm:z.string().datetime({offset:true}), fimEm:z.string().datetime({offset:true}),
+    novoInicioEm:z.string().datetime({offset:true}).optional() }).parse(req.body);
   res.json({ evento:await transferEvent(req.auth!,id,input) });
 }));
 

@@ -24,6 +24,7 @@ function mapCatalogProcedure(row) {
         custoVariavel: Number(row.custo_variavel),
         ativo: row.ativo,
         extracao: row.extracao,
+        emiteContrato: row.emite_contrato,
         formaCobranca: row.forma_cobranca,
         tipoEventoOrtodontico: row.tipo_evento_ortodontico,
         criadoEm: row.created_at,
@@ -36,7 +37,7 @@ function isUniqueViolation(error) {
 async function listCatalogProcedures(auth, input) {
     const search = (0, normalize_1.optionalText)(input.search);
     const result = await (0, pool_1.query)(`
-      select id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_at, updated_at, extracao, forma_cobranca, tipo_evento_ortodontico
+      select id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_at, updated_at, extracao, forma_cobranca, tipo_evento_ortodontico, emite_contrato
         from odonto.catalogo_procedimentos
        where empresa_id = $1
          and ($2::text is null or odonto.search_text(nome) like '%' || odonto.search_text($2) || '%' or codigo ilike '%' || $2 || '%' or odonto.search_text(categoria) like '%' || odonto.search_text($2) || '%')
@@ -48,7 +49,7 @@ async function listCatalogProcedures(auth, input) {
 }
 async function getCatalogProcedure(auth, id) {
     const result = await (0, pool_1.query)(`
-      select id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_at, updated_at, extracao, forma_cobranca, tipo_evento_ortodontico
+      select id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_at, updated_at, extracao, forma_cobranca, tipo_evento_ortodontico, emite_contrato
         from odonto.catalogo_procedimentos
        where id = $1 and empresa_id = $2
        limit 1
@@ -63,8 +64,8 @@ async function createCatalogProcedure(auth, input) {
     try {
         const result = await (0, pool_1.query)(`
         insert into odonto.catalogo_procedimentos (
-          empresa_id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_by, updated_by, extracao, forma_cobranca, tipo_evento_ortodontico
-        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, $13)
+          empresa_id, codigo, nome, descricao, categoria, duracao_minutos, valor, custo_variavel, ativo, created_by, updated_by, extracao, forma_cobranca, tipo_evento_ortodontico, emite_contrato
+        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, $12, $13, $14)
         returning id
       `, [
             auth.empresaId,
@@ -76,7 +77,7 @@ async function createCatalogProcedure(auth, input) {
             input.valor,
             input.custoVariavel,
             input.ativo,
-            auth.usuarioId, input.extracao, input.formaCobranca, input.tipoEventoOrtodontico,
+            auth.usuarioId, input.extracao, input.formaCobranca, input.tipoEventoOrtodontico, input.emiteContrato ?? false,
         ]);
         return getCatalogProcedure(auth, result.rows[0].id);
     }
@@ -100,7 +101,7 @@ async function updateCatalogProcedure(auth, id, input) {
           valor = $8,
           custo_variavel = $9,
           ativo = $10,
-          updated_by = $11, extracao=$12, forma_cobranca=$13, tipo_evento_ortodontico=$14
+          updated_by = $11, extracao=$12, forma_cobranca=$13, tipo_evento_ortodontico=$14, emite_contrato=coalesce($15, emite_contrato)
         where id = $1 and empresa_id = $2
       `, [
             id,
@@ -113,7 +114,7 @@ async function updateCatalogProcedure(auth, id, input) {
             input.valor,
             input.custoVariavel,
             input.ativo,
-            auth.usuarioId, input.extracao, input.formaCobranca, input.tipoEventoOrtodontico,
+            auth.usuarioId, input.extracao, input.formaCobranca, input.tipoEventoOrtodontico, input.emiteContrato ?? null,
         ]);
         if (!result.rowCount) {
             throw (0, http_error_2.notFound)('Procedimento nao encontrado.');

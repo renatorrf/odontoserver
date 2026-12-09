@@ -36,6 +36,7 @@ export const catalogProcedureSchema = z.object({
   custoVariavel: z.coerce.number().finite().nonnegative().max(9999999999.99).default(0),
   ativo: z.boolean().default(true),
   extracao: z.boolean().default(false),
+  emiteContrato: z.boolean().optional(),
   formaCobranca: z.enum(['POR_DENTE', 'VALOR_UNICO']).default('VALOR_UNICO'),
   tipoEventoOrtodontico: z.enum(['NENHUM', 'INSTALACAO', 'MANUTENCAO', 'OUTRO']).default('NENHUM'),
 });
