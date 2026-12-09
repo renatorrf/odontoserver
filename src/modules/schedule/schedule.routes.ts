@@ -20,11 +20,28 @@ import {
   listEvents,
   listReturnAlerts,
   updateEvent,
+  transferEvent,
   updateEventStatus,
   updateReturnAlertStatus,
 } from './schedule.service';
 
 const router = Router();
+
+router.get('/colunas-dia', asyncHandler(async (req, res) => {
+  const { data } = z.object({ data:z.string().date() }).parse(req.query);
+  const { rows } = await query(`select profissional_id as "profissionalId",
+    hora_inicio::text as inicio, hora_fim::text as fim
+    from odonto.profissional_disponibilidades where empresa_id=$1 and ativo
+    and dia_semana=extract(dow from $2::date) order by hora_inicio`, [req.auth!.empresaId,data]);
+  res.json({ horarios:rows });
+}));
+
+router.patch('/eventos/:id/profissional', asyncHandler(async (req,res) => {
+  const {id} = eventIdSchema.parse(req.params);
+  const input = z.object({ profissionalId:z.string().uuid(), profissionalAnteriorId:z.string().uuid().nullable(),
+    inicioEm:z.string().datetime({offset:true}), fimEm:z.string().datetime({offset:true}) }).parse(req.body);
+  res.json({ evento:await transferEvent(req.auth!,id,input) });
+}));
 
 router.get('/ausencias', asyncHandler(async (req, res) => {
   const { data } = z.object({ data: z.string().date() }).parse(req.query);

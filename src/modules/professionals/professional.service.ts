@@ -250,7 +250,7 @@ export async function listProfessionals(auth: AuthContext, input: ProfessionalLi
 
 export async function getProfessional(auth: AuthContext, id: string) {
   const [professionalResult, specialtiesResult, availabilityResult, commissionResult] = await Promise.all([
-    query<ProfessionalRow>('select * from odonto.profissionais where id = $1 and empresa_id = $2 limit 1', [
+    query<ProfessionalRow>("select p.*, to_char(p.nascimento, 'YYYY-MM-DD') as nascimento from odonto.profissionais p where id = $1 and empresa_id = $2 limit 1", [
       id,
       auth.empresaId,
     ]),

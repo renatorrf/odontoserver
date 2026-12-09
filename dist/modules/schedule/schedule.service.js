@@ -4,6 +4,7 @@ exports.listEvents = listEvents;
 exports.getEvent = getEvent;
 exports.createEvent = createEvent;
 exports.updateEvent = updateEvent;
+exports.transferEvent = transferEvent;
 exports.updateEventStatus = updateEventStatus;
 exports.updateEventStatusInTransaction = updateEventStatusInTransaction;
 exports.completeAppointmentFromReceipt = completeAppointmentFromReceipt;
@@ -647,6 +648,42 @@ async function updateEvent(auth, id, input) {
         }
         throw error;
     }
+}
+async function transferEvent(auth, id, input) {
+    try {
+        await (0, pool_1.transaction)(async (client) => {
+            const { rows: [event] } = await client.query(`select profissional_id, orcamento_id, tipo, status, dia_inteiro,
+        inicio_em::text, fim_em::text, ausencia_profissional from odonto.agenda_eventos
+        where empresa_id=$1 and id=$2 for update`, [auth.empresaId, id]);
+            if (!event)
+                throw (0, http_error_1.notFound)('Agendamento nao encontrado.');
+            if (event.ausencia_profissional || !['agendado', 'confirmado', 'em_espera', 'atrasado'].includes(event.status))
+                throw (0, http_error_1.conflict)('O status atual nao permite transferir este agendamento.');
+            if (event.profissional_id !== input.profissionalAnteriorId || +new Date(event.inicio_em) !== +new Date(input.inicioEm)
+                || +new Date(event.fim_em) !== +new Date(input.fimEm))
+                throw (0, http_error_1.conflict)('A agenda mudou. Atualize e tente novamente.');
+            if (event.orcamento_id)
+                await client.query('select id from odonto.orcamentos where id=$1 and empresa_id=$2 for update', [event.orcamento_id, auth.empresaId]);
+            await (0, quote_titles_1.assertNoQuoteReceipts)(client, auth, event.orcamento_id);
+            await (0, availability_service_1.validateProfessionalSlot)(client, auth, { profissionalId: input.profissionalId, inicioEm: new Date(event.inicio_em),
+                fimEm: new Date(event.fim_em), diaInteiro: event.dia_inteiro, ignorarEventoId: id });
+            await client.query('update odonto.agenda_eventos set profissional_id=$3,updated_by=$4 where empresa_id=$1 and id=$2', [auth.empresaId, id, input.profissionalId, auth.usuarioId]);
+            await client.query('update odonto.orcamentos set profissional_id=$3,updated_by=$4 where empresa_id=$1 and id=$2', [auth.empresaId, event.orcamento_id, input.profissionalId, auth.usuarioId]);
+            await (0, appointment_history_1.noteAppointment)(client, auth, id, 'A clinica transferiu o agendamento para outro profissional.');
+            await client.query(`insert into odonto.audit_logs(empresa_id,usuario_id,entidade,entidade_id,acao,payload)
+        values($1,$2,'agenda_eventos',$3,'transferencia_profissional',$4)`, [auth.empresaId, auth.usuarioId, id,
+                JSON.stringify({ anterior: event.profissional_id, novo: input.profissionalId })]);
+        });
+    }
+    catch (error) {
+        if (error.code === '23P01')
+            throw (0, http_error_1.conflict)('O profissional ja possui um agendamento nesse horario.');
+        throw error;
+    }
+    const event = await getEvent(auth, id);
+    if (event.tipo === 'consulta')
+        await (0, schedule_notification_service_1.sendScheduleNotification)(id, 'remarcacao_agendamento', auth.usuarioId);
+    return event;
 }
 async function updateEventStatus(auth, id, input) {
     await (0, pool_1.transaction)((client) => updateEventStatusInTransaction(client, auth, id, input));

@@ -8,6 +8,20 @@ const schedule_schemas_1 = require("./schedule.schemas");
 const availability_service_1 = require("./availability.service");
 const schedule_service_1 = require("./schedule.service");
 const router = (0, express_1.Router)();
+router.get('/colunas-dia', (0, async_handler_1.asyncHandler)(async (req, res) => {
+    const { data } = zod_1.z.object({ data: zod_1.z.string().date() }).parse(req.query);
+    const { rows } = await (0, pool_1.query)(`select profissional_id as "profissionalId",
+    hora_inicio::text as inicio, hora_fim::text as fim
+    from odonto.profissional_disponibilidades where empresa_id=$1 and ativo
+    and dia_semana=extract(dow from $2::date) order by hora_inicio`, [req.auth.empresaId, data]);
+    res.json({ horarios: rows });
+}));
+router.patch('/eventos/:id/profissional', (0, async_handler_1.asyncHandler)(async (req, res) => {
+    const { id } = schedule_schemas_1.eventIdSchema.parse(req.params);
+    const input = zod_1.z.object({ profissionalId: zod_1.z.string().uuid(), profissionalAnteriorId: zod_1.z.string().uuid().nullable(),
+        inicioEm: zod_1.z.string().datetime({ offset: true }), fimEm: zod_1.z.string().datetime({ offset: true }) }).parse(req.body);
+    res.json({ evento: await (0, schedule_service_1.transferEvent)(req.auth, id, input) });
+}));
 router.get('/ausencias', (0, async_handler_1.asyncHandler)(async (req, res) => {
     const { data } = zod_1.z.object({ data: zod_1.z.string().date() }).parse(req.query);
     const result = await (0, pool_1.query)(`

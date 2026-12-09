@@ -4,7 +4,7 @@ exports.professionalIdParamSchema = exports.professionalListQuerySchema = export
 const zod_1 = require("zod");
 const br_validation_1 = require("../../utils/br-validation");
 const optionalText = zod_1.z.preprocess((value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value), zod_1.z.string().trim().optional());
-const optionalDate = zod_1.z.preprocess((value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value), zod_1.z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional());
+const optionalDate = zod_1.z.preprocess((value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value), zod_1.z.string().date('Informe uma data valida.').optional());
 const optionalCpf = zod_1.z.preprocess((value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value), zod_1.z.string().trim().refine(br_validation_1.isValidCpf, 'CPF invalido.').optional());
 const requiredWhatsapp = zod_1.z.string({ required_error: 'Informe o WhatsApp.' })
     .trim()

@@ -22,6 +22,7 @@ import { HttpError } from './utils/http-error';
 import { platformRoutes, brandingRoutes } from './modules/platform/platform.routes';
 import { clinicBilling } from './modules/platform/billing.routes';
 import { mercadoPagoWebhook } from './modules/platform/mercado-pago';
+import { whatsappWebhook, whatsappInbox } from './modules/settings/whatsapp-webhook.routes';
 
 export const app = express();
 
@@ -31,6 +32,7 @@ app.use(
   }),
 );
 
+app.use('/api/webhooks/whatsapp', whatsappWebhook);
 app.use(express.json({ limit: '1mb' }));
 
 app.get('/health', (_req, res) => {
@@ -46,6 +48,7 @@ app.use('/api/plataforma', platformRoutes);
 app.use('/api/assinatura', clinicBilling);
 app.use('/api/webhooks/mercado-pago/teste', mercadoPagoWebhook);
 app.use('/api/marca', brandingRoutes);
+app.use('/api/whatsapp', authenticate, whatsappInbox);
 app.use(
   '/api/pacientes',
   authenticate,

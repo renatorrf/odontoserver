@@ -8,7 +8,7 @@ const optionalText = z.preprocess(
 
 const optionalDate = z.preprocess(
   (value) => (value == null || (typeof value === 'string' && value.trim() === '') ? undefined : value),
-  z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  z.string().date('Informe uma data valida.').optional(),
 );
 
 const optionalCpf = z.preprocess(
