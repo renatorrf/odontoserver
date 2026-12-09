@@ -25,6 +25,15 @@ const signSchema = credentialsSchema.extend({ aceito: z.literal(true), assinatur
 type Strokes = z.infer<typeof strokesSchema>;
 type Contract = Awaited<ReturnType<typeof getAppointmentContracts>>;
 type Snapshot = Omit<Contract, 'modelos' | 'pacienteId'> & { modelo: Contract['modelos'][number]; aceite: string };
+type StoredSnapshot = Snapshot | { utf8Base64: string };
+
+// Keep the exact contract text even on databases that cannot store its Unicode characters.
+const encodeSnapshot = (doc: Snapshot): StoredSnapshot => ({
+  utf8Base64: Buffer.from(JSON.stringify(doc), 'utf8').toString('base64'),
+});
+const decodeSnapshot = (doc: StoredSnapshot): Snapshot => 'utf8Base64' in doc
+  ? JSON.parse(Buffer.from(doc.utf8Base64, 'base64').toString('utf8')) as Snapshot
+  : doc;
 
 function contractDetails(documento: Snapshot): [string, string][] {
   const { clinica, cnpj, paciente, cpf, rg, endereco, profissional, conselho, procedimentos, dataAgenda, dataDocumento, modelo } = documento;
@@ -55,7 +64,7 @@ export async function issueContractSignature(auth: AuthContext, eventId: string,
         (empresa_id,paciente_id,agendamento_id,modelo_id,documento,token_hash,pin_hash,expira_em,criado_por)
       values ($1,$2,$3,$4,$5,$6,$7,now()+interval '15 minutes',$8)
       returning id, expira_em as "expiraEm"`,
-      [auth.empresaId,pacienteId,eventId,modelId,documento,sha(token),pinDigest(token,pin),auth.usuarioId]);
+      [auth.empresaId,pacienteId,eventId,modelId,encodeSnapshot(documento),sha(token),pinDigest(token,pin),auth.usuarioId]);
     return { token, pin, ...record };
   });
 }
@@ -92,7 +101,7 @@ async function makePdf(documento: Snapshot, id: string, instant: Date, assinatur
 export async function accessContractSignature(input: z.infer<typeof credentialsSchema>, assinatura?: Strokes) {
   const result = await transaction(async client => {
     const { rows: [record] } = await client.query<{
-      id: string; documento: Snapshot; pin_hash: string | null; disponivel: boolean; tentativas: number;
+      id: string; documento: StoredSnapshot; pin_hash: string | null; disponivel: boolean; tentativas: number;
       assinado_em: Date | null;
     }>(`select id,documento,pin_hash,tentativas,assinado_em,
         expira_em>clock_timestamp() and revogado_em is null and exists (
@@ -107,12 +116,13 @@ export async function accessContractSignature(input: z.infer<typeof credentialsS
       await client.query('update odonto.assinaturas_contratos set tentativas=tentativas+1 where id=$1',[record.id]);
       return { erro:'PIN incorreto. Confira o código com a clínica.' };
     }
+    const documento = decodeSnapshot(record.documento);
     if (!assinatura) {
-      const { modelo, aceite } = record.documento;
-      return { modelo, aceite, campos:contractDetails(record.documento) };
+      const { modelo, aceite } = documento;
+      return { modelo, aceite, campos:contractDetails(documento) };
     }
     const instant = new Date();
-    const pdf = await makePdf(record.documento,record.id,instant,assinatura);
+    const pdf = await makePdf(documento,record.id,instant,assinatura);
     await client.query(`update odonto.assinaturas_contratos set assinado_em=$2,pdf=$3,pdf_sha256=$4,pin_hash=null
       where id=$1`, [record.id,instant,pdf,sha(pdf)]);
     return { assinadoEm:instant };
@@ -136,10 +146,10 @@ patientContractSignatures.use((_req,res,next) => { res.set('Cache-Control','no-s
 const patientParams = z.object({ patientId:z.string().uuid() });
 patientContractSignatures.get('/', asyncHandler(async (req,res) => {
   const { patientId } = patientParams.parse(req.params);
-  const { rows } = await query(`select id,documento->'modelo'->>'titulo' as titulo,assinado_em as "assinadoEm"
+  const { rows } = await query<{ id:string; documento:StoredSnapshot; assinadoEm:Date }>(`select id,documento,assinado_em as "assinadoEm"
     from odonto.assinaturas_contratos where empresa_id=$1 and paciente_id=$2 and assinado_em is not null
     order by assinado_em desc`, [req.auth!.empresaId,patientId]);
-  res.json(rows);
+  res.json(rows.map(({ id, documento, assinadoEm }) => ({ id, titulo:decodeSnapshot(documento).modelo.titulo, assinadoEm })));
 }));
 patientContractSignatures.get('/:documentId/pdf', asyncHandler(async (req,res) => {
   const { patientId,documentId } = patientParams.extend({ documentId:z.string().uuid() }).parse(req.params);
