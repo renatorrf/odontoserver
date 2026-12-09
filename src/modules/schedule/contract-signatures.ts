@@ -52,6 +52,10 @@ export async function issueContractSignature(auth: AuthContext, eventId: string,
     const { modelos, pacienteId, ...fields } = await getAppointmentContracts(auth,eventId,client.query.bind(client));
     const modelo = modelos.find(item => item.id === modelId);
     if (!modelo) throw notFound('Modelo de contrato não disponível neste agendamento.');
+    const { rowCount } = await client.query(`select 1 from odonto.assinaturas_contratos
+      where empresa_id=$1 and agendamento_id=$2 and modelo_id=$3 and assinado_em is not null limit 1`,
+      [auth.empresaId,eventId,modelId]);
+    if (rowCount) throw conflict('Este modelo já foi assinado neste agendamento. Consulte os contratos assinados.');
     if (modelo.bloqueado) throw conflict('Informe os dentes no agendamento antes de gerar o contrato.');
     const documento: Snapshot = { ...fields, modelo, aceite: 'Li o documento apresentado e concordo em assiná-lo eletronicamente.' };
     const token = randomBytes(32).toString('hex');
@@ -100,15 +104,24 @@ async function makePdf(documento: Snapshot, id: string, instant: Date, assinatur
 
 export async function accessContractSignature(input: z.infer<typeof credentialsSchema>, assinatura?: Strokes) {
   const result = await transaction(async client => {
+    const tokenHash = sha(input.token);
+    // Acquire locks in the same order as issuance: appointment, then signature request.
+    if (assinatura) await client.query(`select a.id from odonto.agenda_eventos a
+      join odonto.assinaturas_contratos s on s.agendamento_id=a.id and s.empresa_id=a.empresa_id
+      where s.token_hash=$1 for update of a`, [tokenHash]);
     const { rows: [record] } = await client.query<{
       id: string; documento: StoredSnapshot; pin_hash: string | null; disponivel: boolean; tentativas: number;
       assinado_em: Date | null;
     }>(`select id,documento,pin_hash,tentativas,assinado_em,
-        expira_em>clock_timestamp() and revogado_em is null and exists (
+        expira_em>clock_timestamp() and revogado_em is null and not exists (
+          select 1 from odonto.assinaturas_contratos signed where signed.empresa_id=s.empresa_id
+            and signed.agendamento_id=s.agendamento_id and signed.modelo_id=s.modelo_id
+            and signed.assinado_em is not null
+        ) and exists (
           select 1 from odonto.agenda_eventos a where a.id=s.agendamento_id and a.empresa_id=s.empresa_id
             and a.paciente_id=s.paciente_id and a.status not in ('cancelado','faltou')
         ) as disponivel
-      from odonto.assinaturas_contratos s where token_hash=$1 for update`, [sha(input.token)]);
+      from odonto.assinaturas_contratos s where token_hash=$1 for update`, [tokenHash]);
     if (!record?.disponivel || record.assinado_em || !record.pin_hash || record.tentativas >= 5) {
       return { erro:'Link indisponível. Solicite um novo QR code à clínica.' };
     }
@@ -144,18 +157,23 @@ publicContractSignatures.post('/assinar', asyncHandler(async (req,res) => {
 export const patientContractSignatures = Router({ mergeParams:true });
 patientContractSignatures.use((_req,res,next) => { res.set('Cache-Control','no-store'); next(); });
 const patientParams = z.object({ patientId:z.string().uuid() });
+const contractFilter = z.object({ agendamentoId:z.string().uuid().optional() });
 patientContractSignatures.get('/', asyncHandler(async (req,res) => {
   const { patientId } = patientParams.parse(req.params);
+  const { agendamentoId } = contractFilter.parse(req.query);
   const { rows } = await query<{ id:string; documento:StoredSnapshot; assinadoEm:Date }>(`select id,documento,assinado_em as "assinadoEm"
     from odonto.assinaturas_contratos where empresa_id=$1 and paciente_id=$2 and assinado_em is not null
-    order by assinado_em desc`, [req.auth!.empresaId,patientId]);
+    and ($3::uuid is null or agendamento_id=$3::uuid)
+    order by assinado_em desc`, [req.auth!.empresaId,patientId,agendamentoId ?? null]);
   res.json(rows.map(({ id, documento, assinadoEm }) => ({ id, titulo:decodeSnapshot(documento).modelo.titulo, assinadoEm })));
 }));
 patientContractSignatures.get('/:documentId/pdf', asyncHandler(async (req,res) => {
   const { patientId,documentId } = patientParams.extend({ documentId:z.string().uuid() }).parse(req.params);
+  const { agendamentoId } = contractFilter.parse(req.query);
   const { rows:[row] } = await query<{pdf:Buffer;pdf_sha256:string}>(`select pdf,pdf_sha256
-    from odonto.assinaturas_contratos where empresa_id=$1 and paciente_id=$2 and id=$3 and assinado_em is not null`,
-    [req.auth!.empresaId,patientId,documentId]);
+    from odonto.assinaturas_contratos where empresa_id=$1 and paciente_id=$2 and id=$3 and assinado_em is not null
+      and ($4::uuid is null or agendamento_id=$4::uuid)`,
+    [req.auth!.empresaId,patientId,documentId,agendamentoId ?? null]);
   if (!row) throw notFound('Contrato assinado não encontrado.');
   if (sha(row.pdf) !== row.pdf_sha256) throw conflict('Não foi possível verificar a integridade do PDF.');
   res.type('application/pdf').attachment(`contrato-${documentId}.pdf`).send(row.pdf);
