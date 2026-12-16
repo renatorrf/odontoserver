@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
+const pending_attendance_1 = require("./pending-attendance");
 const zod_1 = require("zod");
 const pool_1 = require("../../database/pool");
 const async_handler_1 = require("../../utils/async-handler");
@@ -73,6 +74,10 @@ router.get('/disponibilidade/intervalo', (0, async_handler_1.asyncHandler)(async
 router.get('/eventos', (0, async_handler_1.asyncHandler)(async (req, res) => {
     const input = schedule_schemas_1.scheduleQuerySchema.parse(req.query);
     res.json({ success: true, eventos: await (0, schedule_service_1.listEvents)(req.auth, input) });
+}));
+router.get('/atendimentos-pendentes', (0, async_handler_1.asyncHandler)(async (req, res) => {
+    const { detalhes } = zod_1.z.object({ detalhes: zod_1.z.enum(['true', 'false']).default('false') }).parse(req.query);
+    res.set('Cache-Control', 'no-store').json(await (0, pending_attendance_1.listPendingAttendance)(req.auth, detalhes === 'true'));
 }));
 router.post('/eventos', (0, async_handler_1.asyncHandler)(async (req, res) => {
     const input = schedule_schemas_1.scheduleEventSchema.parse(req.body);

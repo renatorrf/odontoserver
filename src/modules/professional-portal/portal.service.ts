@@ -9,6 +9,7 @@ import { defineProcedureAtStart, updateEventStatusInTransaction } from '../sched
 import { ScheduleEventStatusInput } from '../schedule/schedule.schemas';
 import { insertClinicalDocument, listClinicalDocuments } from '../patients/patient-tabs.service';
 import { assertUnpaidAppointment } from '../finance/quote-titles';
+import { pendingAttendanceSql } from '../schedule/pending-attendance';
 
 type Db = { query: typeof query };
 interface Appointment {
@@ -87,9 +88,9 @@ async function activePatientAccount(db: Db, auth: AuthContext, patientId: string
 
 const certificateStatuses = ['em_atendimento', 'atendido', 'concluido'];
 
-export async function professionalAgenda(auth: AuthContext, day: string, days: number, history = false) {
+export async function professionalAgenda(auth: AuthContext, day: string, days: number, view: 'agenda'|'historico'|'pendentes' = 'agenda') {
   const professional = await requireProfessional(auth);
-  const result = await query(`
+  const [result,count] = await Promise.all([query(`
     select ae.id,ae.inicio_em as "inicioEm",ae.fim_em as "fimEm",ae.status::text,
            ae.dia_inteiro as "diaInteiro",ae.ausencia_profissional as "ausencia",
            ae.paciente_confirmou_em as "pacienteConfirmouEm",ae.profissional_confirmou_em as "profissionalConfirmouEm",
@@ -115,13 +116,19 @@ export async function professionalAgenda(auth: AuthContext, day: string, days: n
           and ap.extracao and ap.status not in ('cancelado','suspenso')
       ) extraction on true
       where ae.empresa_id=$1 and ae.profissional_id=$2
-        and (ae.tipo='consulta' or ae.ausencia_profissional) and ae.status<>'cancelado'
-        and (($5::boolean and ae.status in ('atendido','concluido'))
-          or (not $5::boolean and ae.status in ('agendado','confirmado','atrasado','em_espera','em_atendimento')))
-        and ae.inicio_em < (($3::date+$4::int)::timestamp at time zone 'America/Sao_Paulo')
-        and ae.fim_em > ($3::date::timestamp at time zone 'America/Sao_Paulo')
-      order by case when $5::boolean then ae.inicio_em end desc,ae.inicio_em,ae.id limit 300`, [auth.empresaId,professional.id,day,days,history]);
-  return { profissional: professional, atendimentos: result.rows };
+        and (case when $5::text='pendentes' then (${pendingAttendanceSql}) else
+          (ae.tipo='consulta' or ae.ausencia_profissional)
+          and (($5='historico' and ae.status in ('atendido','concluido'))
+            or ($5='agenda' and ae.status in ('agendado','confirmado','atrasado','em_espera','em_atendimento')))
+          and ae.inicio_em < (($3::date+$4::int)::timestamp at time zone 'America/Sao_Paulo')
+          and ae.fim_em > ($3::date::timestamp at time zone 'America/Sao_Paulo') end)
+      order by case when $5='pendentes' then (ae.status='em_atendimento') end desc,
+        case when $5='historico' then ae.inicio_em end desc,ae.inicio_em,ae.id limit 300`,
+    [auth.empresaId,professional.id,day,days,view]),
+    query<{ total:number }>(`select count(*)::int as total from odonto.agenda_eventos ae
+      where ae.empresa_id=$1 and ae.profissional_id=$2 and ${pendingAttendanceSql}`, [auth.empresaId,professional.id]),
+  ]);
+  return { profissional:professional, atendimentos:result.rows, pendentes:count.rows[0].total };
 }
 
 export async function professionalProcedureOptions(auth: AuthContext, search: string) {
@@ -141,8 +148,9 @@ export async function professionalAttendance(auth: AuthContext, id: string, vers
       [...openStatuses, 'em_espera', ...certificateStatuses]);
     if (event.versao_horario !== version) throw conflict('A consulta mudou. Atualize sua agenda.');
     if (event.status === input.status) return;
-    if (input.status === 'em_atendimento' && clinicDate(new Date(event.inicio_em)) !== clinicDate()) {
-      throw badRequest('Inicie o atendimento apenas na data da consulta.');
+    if (input.status === 'em_atendimento' && clinicDate(new Date(event.inicio_em)) !== clinicDate()
+      && !(Date.parse(event.fim_em) <= Date.now())) {
+      throw badRequest('Nao e possivel iniciar um atendimento de uma data futura.');
     }
     if (input.status === 'em_atendimento') await defineProcedureAtStart(client,auth,id,selection);
     await updateEventStatusInTransaction(client, auth, id, input, 'portal_profissional');

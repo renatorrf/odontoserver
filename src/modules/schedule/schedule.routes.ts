@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { listPendingAttendance } from './pending-attendance';
 import { z } from 'zod';
 import { query } from '../../database/pool';
 import { asyncHandler } from '../../utils/async-handler';
@@ -98,6 +99,11 @@ router.get('/disponibilidade/intervalo', asyncHandler(async (req, res) => {
 router.get('/eventos', asyncHandler(async (req, res) => {
   const input = scheduleQuerySchema.parse(req.query);
   res.json({ success: true, eventos: await listEvents(req.auth!, input) });
+}));
+
+router.get('/atendimentos-pendentes', asyncHandler(async (req,res) => {
+  const { detalhes } = z.object({ detalhes:z.enum(['true','false']).default('false') }).parse(req.query);
+  res.set('Cache-Control','no-store').json(await listPendingAttendance(req.auth!,detalhes === 'true'));
 }));
 
 router.post('/eventos', asyncHandler(async (req, res) => {

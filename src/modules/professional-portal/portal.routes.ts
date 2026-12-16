@@ -27,8 +27,8 @@ const proposal = z.object({
 
 router.get('/agenda', asyncHandler(async (req, res) => {
   const input = z.object({ data: date.optional(), dias: z.coerce.number().int().min(1).max(31).default(1),
-    visao: z.enum(['agenda', 'historico']).default('agenda') }).parse(req.query);
-  res.json(await professionalAgenda(req.auth!, input.data ?? clinicDate(), input.dias, input.visao === 'historico'));
+    visao: z.enum(['agenda', 'historico', 'pendentes']).default('agenda') }).parse(req.query);
+  res.json(await professionalAgenda(req.auth!, input.data ?? clinicDate(), input.dias, input.visao));
 }));
 router.get('/procedimentos', asyncHandler(async (req,res) => {
   const { busca } = z.object({ busca:z.string().trim().max(100).default('') }).parse(req.query);
