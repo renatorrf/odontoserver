@@ -33,6 +33,7 @@ export const patientLoginSchema = z.object({
   cpf: z.string().trim().min(11),
   password: z.string().min(1),
   empresaId: z.string().uuid().optional(),
+  lembrarDispositivo: z.boolean().optional(),
 });
 
 export const createGestorSchema = z.object({

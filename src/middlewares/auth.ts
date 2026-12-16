@@ -17,6 +17,7 @@ interface AuthPayload extends jwt.JwtPayload {
   senhaTemporaria?: boolean;
   pacienteId?: string | null;
   portal?: 'profissional';
+  rememberRoot?: string;
 }
 
 export async function authenticate(req: Request, _res: Response, next: NextFunction): Promise<void> {
@@ -43,7 +44,13 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
           join odonto.empresas e on e.id = ue.empresa_id and e.ativo
          where ls.jwt_id = $1 and ls.usuario_id = $2 and ls.empresa_id = $3
            and ls.ativo and ls.expires_at > now()
-         limit 1`, [payload.jti, payload.usuarioId, payload.empresaId]);
+           and ($4::uuid is null or exists (
+             select 1 from odonto.login_sessions origin
+             where origin.jwt_id=$4::uuid and origin.usuario_id=u.id
+               and origin.usuario_empresa_id=ue.id and origin.ativo
+               and (u.senha_alterada_em is null or u.senha_alterada_em <= origin.created_at)
+           ))
+         limit 1`, [payload.jti, payload.usuarioId, payload.empresaId, payload.rememberRoot ?? null]);
     if (!active.rowCount) throw unauthorized('Sessao revogada, bloqueada ou expirada.');
     const current = active.rows[0];
     if (payload.portal === 'profissional') {

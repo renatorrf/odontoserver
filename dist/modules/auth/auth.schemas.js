@@ -29,6 +29,7 @@ exports.patientLoginSchema = zod_1.z.object({
     cpf: zod_1.z.string().trim().min(11),
     password: zod_1.z.string().min(1),
     empresaId: zod_1.z.string().uuid().optional(),
+    lembrarDispositivo: zod_1.z.boolean().optional(),
 });
 exports.createGestorSchema = zod_1.z.object({
     nome: zod_1.z.string().trim().min(2),

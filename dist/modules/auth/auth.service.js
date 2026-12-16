@@ -36,9 +36,12 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.rememberedPatientDays = void 0;
 exports.bootstrapGestor = bootstrapGestor;
 exports.login = login;
 exports.loginPaciente = loginPaciente;
+exports.restorePatientSession = restorePatientSession;
+exports.revokeRememberedPatient = revokeRememberedPatient;
 exports.loginProfessional = loginProfessional;
 exports.changePassword = changePassword;
 exports.requestPasswordReset = requestPasswordReset;
@@ -85,10 +88,10 @@ async function saveSession(client, auth, jwtId, expiresAt) {
       values ($1, $2, $3, $4, true, $5)
     `, [auth.usuarioId, auth.empresaId, auth.usuarioEmpresaId, jwtId, expiresAt]);
 }
-function signSession(row, portal) {
+function signSession(row, portal, rememberRoot) {
     const jwtId = (0, node_crypto_1.randomUUID)();
     const auth = mapMembership(row);
-    const token = jsonwebtoken_1.default.sign({ ...auth, portal }, env_1.env.jwtSecret, {
+    const token = jsonwebtoken_1.default.sign({ ...auth, portal, rememberRoot }, env_1.env.jwtSecret, {
         expiresIn: env_1.env.jwtExpiresIn,
         jwtid: jwtId,
         subject: auth.usuarioId,
@@ -122,9 +125,9 @@ function toAuthenticatedSession(row, token, expiresAt, permissions) {
         },
     };
 }
-async function createSession(row, portal) {
+async function createSession(row, portal, rememberRoot) {
     return (0, pool_1.transaction)(async (client) => {
-        const session = signSession(row, portal);
+        const session = signSession(row, portal, rememberRoot);
         const auth = mapMembership(row);
         const profiles = await (0, access_control_service_1.ensureDefaultAccessProfiles)(client, auth.empresaId, auth.usuarioId);
         await (0, access_control_service_1.assignDefaultProfile)(client, auth, profiles);
@@ -307,9 +310,45 @@ async function login(input) {
     ]);
     return resolveLogin(memberships, input.password, input.empresaId);
 }
+exports.rememberedPatientDays = 30;
+function patientCredentialFingerprint(passwordHash) {
+    return node_crypto_1.default.createHmac('sha256', env_1.env.jwtSecret).update('patient-remember:' + passwordHash).digest('hex');
+}
 async function loginPaciente(input) {
     const memberships = await getPatientMemberships(input);
-    return resolveLogin(memberships, input.password, input.empresaId);
+    const session = await resolveLogin(memberships, input.password, input.empresaId);
+    if (!input.lembrarDispositivo || !('token' in session) || session.user.senhaTemporaria)
+        return session;
+    const credential = memberships[0];
+    const jwtId = jsonwebtoken_1.default.decode(session.token).jti;
+    const rememberToken = node_crypto_1.default.randomBytes(32).toString('hex');
+    await (0, pool_1.query)(`insert into odonto.paciente_acessos_lembrados (token_hash,sessao_origem_jwt_id,credencial_hash,expires_at)
+    values ($1,$2,$3,now()+$4::int*interval '1 day')`, [hashResetToken(rememberToken), jwtId, patientCredentialFingerprint(credential.senha_hash), exports.rememberedPatientDays]);
+    return { ...session, rememberToken };
+}
+async function restorePatientSession(token, clinicSlug) {
+    const { rows: [row] } = await (0, pool_1.query)(`
+    select u.id as usuario_id, ue.id as usuario_empresa_id, e.id as empresa_id, p.id as paciente_id,
+      u.nome,u.login,coalesce(u.email,pc.email) as email,u.senha_hash,u.senha_temporaria,
+      ue.perfil,ue.master,e.nome_fantasia,r.credencial_hash,r.sessao_origem_jwt_id
+    from odonto.paciente_acessos_lembrados r
+    join odonto.login_sessions ls on ls.jwt_id=r.sessao_origem_jwt_id and ls.ativo
+    join odonto.usuarios u on u.id=ls.usuario_id and u.ativo and not u.senha_temporaria
+    join odonto.usuario_empresas ue on ue.id=ls.usuario_empresa_id and ue.usuario_id=u.id
+      and ue.empresa_id=ls.empresa_id and ue.ativo and ue.perfil='paciente'
+    join odonto.empresas e on e.id=ue.empresa_id and e.ativo
+    join odonto.pacientes p on p.empresa_id=e.id and p.usuario_id=u.id and p.status='ativo'
+    left join odonto.paciente_contatos pc on pc.paciente_id=p.id
+    where r.token_hash=$1 and r.expires_at>now() and ($2::text is null or e.slug=$2)
+    limit 1`, [hashResetToken(token), clinicSlug ?? null]);
+    if (!row || patientCredentialFingerprint(row.senha_hash) !== row.credencial_hash)
+        return null;
+    return createSession(row, undefined, row.sessao_origem_jwt_id);
+}
+async function revokeRememberedPatient(token) {
+    await (0, pool_1.query)(`with revoked as (
+    delete from odonto.paciente_acessos_lembrados where token_hash=$1 returning sessao_origem_jwt_id
+  ) update odonto.login_sessions set ativo=false where jwt_id in (select sessao_origem_jwt_id from revoked)`, [hashResetToken(token)]);
 }
 async function loginProfessional(input) {
     const memberships = await getMembershipsByLogin(input.login, input.empresaId, ['dentista']);
