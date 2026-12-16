@@ -2,8 +2,10 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../../utils/async-handler';
 import { respondToProposal } from '../professional-portal/portal.service';
+import { listPatientClinics, switchPatientClinic } from '../auth/auth.service';
 import {
   confirmClientAppointment,
+  getClientAppointment,
   getClientProfile,
   listClientAppointmentAvailability,
   listClientAppointments,
@@ -14,6 +16,14 @@ import {
 } from './client.service';
 
 const router = Router();
+
+router.get('/clinicas', asyncHandler(async (req,res) => {
+  res.set('Cache-Control','no-store').json({ clinicas:await listPatientClinics(req.auth!) });
+}));
+router.post('/clinicas/trocar', asyncHandler(async (req,res) => {
+  const { empresaId } = z.object({ empresaId:z.string().uuid() }).parse(req.body);
+  res.set('Cache-Control','no-store').json({ success:true,...await switchPatientClinic(req.auth!,empresaId) });
+}));
 
 router.get(
   '/me',
@@ -44,6 +54,10 @@ router.get('/agendamentos', asyncHandler(async (req, res) => {
 }));
 
 const appointmentParamsSchema = z.object({ id: z.string().uuid() });
+router.get('/agendamentos/:id', asyncHandler(async (req,res) => {
+  const { id } = appointmentParamsSchema.parse(req.params);
+  res.set('Cache-Control','no-store').json({ appointment:await getClientAppointment(req.auth!,id) });
+}));
 const appointmentAvailabilitySchema = z.object({
   inicio: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   dias: z.coerce.number().int().min(1).max(31).default(14),

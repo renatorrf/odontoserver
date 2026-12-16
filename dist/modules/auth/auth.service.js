@@ -38,6 +38,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.rememberedPatientDays = void 0;
 exports.bootstrapGestor = bootstrapGestor;
+exports.listPatientClinics = listPatientClinics;
+exports.switchPatientClinic = switchPatientClinic;
 exports.login = login;
 exports.loginPaciente = loginPaciente;
 exports.restorePatientSession = restorePatientSession;
@@ -88,11 +90,11 @@ async function saveSession(client, auth, jwtId, expiresAt) {
       values ($1, $2, $3, $4, true, $5)
     `, [auth.usuarioId, auth.empresaId, auth.usuarioEmpresaId, jwtId, expiresAt]);
 }
-function signSession(row, portal, rememberRoot) {
+function signSession(row, portal, rememberRoot, expiresAtOverride) {
     const jwtId = (0, node_crypto_1.randomUUID)();
     const auth = mapMembership(row);
-    const token = jsonwebtoken_1.default.sign({ ...auth, portal, rememberRoot }, env_1.env.jwtSecret, {
-        expiresIn: env_1.env.jwtExpiresIn,
+    const token = jsonwebtoken_1.default.sign({ ...auth, portal, rememberRoot, ...(expiresAtOverride == null ? {} : { exp: expiresAtOverride }) }, env_1.env.jwtSecret, {
+        ...(expiresAtOverride == null ? { expiresIn: env_1.env.jwtExpiresIn } : {}),
         jwtid: jwtId,
         subject: auth.usuarioId,
     });
@@ -125,9 +127,9 @@ function toAuthenticatedSession(row, token, expiresAt, permissions) {
         },
     };
 }
-async function createSession(row, portal, rememberRoot) {
+async function createSession(row, portal, rememberRoot, expiresAtOverride) {
     return (0, pool_1.transaction)(async (client) => {
-        const session = signSession(row, portal, rememberRoot);
+        const session = signSession(row, portal, rememberRoot, expiresAtOverride);
         const auth = mapMembership(row);
         const profiles = await (0, access_control_service_1.ensureDefaultAccessProfiles)(client, auth.empresaId, auth.usuarioId);
         await (0, access_control_service_1.assignDefaultProfile)(client, auth, profiles);
@@ -249,7 +251,7 @@ async function getMembershipsByLogin(login, empresaId, perfis) {
 }
 async function getPatientMemberships(input) {
     const cpf = (0, normalize_1.onlyDigits)(input.cpf);
-    if (!cpf) {
+    if (!cpf && !input.usuarioId) {
         return [];
     }
     const result = await (0, pool_1.query)(`
@@ -271,15 +273,32 @@ async function getPatientMemberships(input) {
       inner join odonto.empresas e on e.id = ue.empresa_id
       inner join odonto.pacientes p on p.usuario_id = u.id and p.empresa_id = e.id
       left join odonto.paciente_contatos pc on pc.paciente_id = p.id
-      where (u.cpf_normalizado = $1 or u.login::text = $1)
+      where (($3::uuid is not null and u.id=$3::uuid)
+          or ($3::uuid is null and (u.cpf_normalizado=$1 or u.login::text=$1)))
         and u.ativo = true
         and ue.ativo = true
         and e.ativo = true
         and p.status = 'ativo'
         and ($2::uuid is null or e.id = $2::uuid)
       order by e.nome_fantasia asc
-    `, [cpf, input.empresaId ?? null]);
+    `, [cpf, input.empresaId ?? null, input.usuarioId ?? null]);
     return result.rows;
+}
+async function listPatientClinics(auth) {
+    if (auth.senhaTemporaria)
+        throw (0, http_error_1.forbidden)('Altere a senha temporaria para acessar o portal.');
+    const memberships = await getPatientMemberships({ usuarioId: auth.usuarioId });
+    return memberships.map(row => ({ id: row.empresa_id, nome: row.nome_fantasia }));
+}
+async function switchPatientClinic(auth, empresaId) {
+    if (!auth.sessionExpiresAt || auth.sessionExpiresAt <= Date.now() / 1000)
+        throw (0, http_error_1.unauthorized)('Sessao expirada.');
+    if (auth.senhaTemporaria)
+        throw (0, http_error_1.forbidden)('Altere a senha temporaria para trocar de clinica.');
+    const [membership] = await getPatientMemberships({ usuarioId: auth.usuarioId, empresaId });
+    if (!membership || membership.senha_temporaria)
+        throw (0, http_error_1.forbidden)('Clinica indisponivel para este acesso.');
+    return createSession(membership, undefined, undefined, auth.sessionExpiresAt);
 }
 async function resolveLogin(memberships, password, empresaId, portal) {
     if (!memberships.length) {

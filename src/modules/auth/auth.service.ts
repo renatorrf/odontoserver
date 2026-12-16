@@ -101,11 +101,11 @@ async function saveSession(client: PoolClient, auth: AuthContext, jwtId: string,
   );
 }
 
-function signSession(row: MembershipRow, portal?: 'profissional', rememberRoot?: string): { token: string; jwtId: string; expiresAt: Date } {
+function signSession(row: MembershipRow, portal?: 'profissional', rememberRoot?: string, expiresAtOverride?: number): { token: string; jwtId: string; expiresAt: Date } {
   const jwtId = randomUUID();
   const auth = mapMembership(row);
-  const token = jwt.sign({ ...auth, portal, rememberRoot }, env.jwtSecret, {
-    expiresIn: env.jwtExpiresIn as jwt.SignOptions['expiresIn'],
+  const token = jwt.sign({ ...auth, portal, rememberRoot, ...(expiresAtOverride == null ? {} : { exp:expiresAtOverride }) }, env.jwtSecret, {
+    ...(expiresAtOverride == null ? { expiresIn: env.jwtExpiresIn as jwt.SignOptions['expiresIn'] } : {}),
     jwtid: jwtId,
     subject: auth.usuarioId,
   });
@@ -147,9 +147,9 @@ function toAuthenticatedSession(
   };
 }
 
-async function createSession(row: MembershipRow, portal?: 'profissional', rememberRoot?: string): Promise<AuthenticatedSession> {
+async function createSession(row: MembershipRow, portal?: 'profissional', rememberRoot?: string, expiresAtOverride?: number): Promise<AuthenticatedSession> {
   return transaction(async (client) => {
-    const session = signSession(row, portal, rememberRoot);
+    const session = signSession(row, portal, rememberRoot, expiresAtOverride);
     const auth = mapMembership(row);
 
     const profiles = await ensureDefaultAccessProfiles(client, auth.empresaId, auth.usuarioId);
@@ -299,10 +299,10 @@ async function getMembershipsByLogin(
   return result.rows;
 }
 
-async function getPatientMemberships(input: PatientLoginInput): Promise<MembershipRow[]> {
+async function getPatientMemberships(input: { cpf?: string; empresaId?: string; usuarioId?: string }): Promise<MembershipRow[]> {
   const cpf = onlyDigits(input.cpf);
 
-  if (!cpf) {
+  if (!cpf && !input.usuarioId) {
     return [];
   }
 
@@ -326,7 +326,8 @@ async function getPatientMemberships(input: PatientLoginInput): Promise<Membersh
       inner join odonto.empresas e on e.id = ue.empresa_id
       inner join odonto.pacientes p on p.usuario_id = u.id and p.empresa_id = e.id
       left join odonto.paciente_contatos pc on pc.paciente_id = p.id
-      where (u.cpf_normalizado = $1 or u.login::text = $1)
+      where (($3::uuid is not null and u.id=$3::uuid)
+          or ($3::uuid is null and (u.cpf_normalizado=$1 or u.login::text=$1)))
         and u.ativo = true
         and ue.ativo = true
         and e.ativo = true
@@ -334,10 +335,24 @@ async function getPatientMemberships(input: PatientLoginInput): Promise<Membersh
         and ($2::uuid is null or e.id = $2::uuid)
       order by e.nome_fantasia asc
     `,
-    [cpf, input.empresaId ?? null],
+    [cpf, input.empresaId ?? null, input.usuarioId ?? null],
   );
 
   return result.rows;
+}
+
+export async function listPatientClinics(auth: AuthContext) {
+  if (auth.senhaTemporaria) throw forbidden('Altere a senha temporaria para acessar o portal.');
+  const memberships = await getPatientMemberships({ usuarioId:auth.usuarioId });
+  return memberships.map(row => ({ id:row.empresa_id, nome:row.nome_fantasia }));
+}
+
+export async function switchPatientClinic(auth: AuthContext, empresaId: string) {
+  if (!auth.sessionExpiresAt || auth.sessionExpiresAt <= Date.now()/1000) throw unauthorized('Sessao expirada.');
+  if (auth.senhaTemporaria) throw forbidden('Altere a senha temporaria para trocar de clinica.');
+  const [membership] = await getPatientMemberships({ usuarioId:auth.usuarioId, empresaId });
+  if (!membership || membership.senha_temporaria) throw forbidden('Clinica indisponivel para este acesso.');
+  return createSession(membership,undefined,undefined,auth.sessionExpiresAt);
 }
 
 async function resolveLogin(

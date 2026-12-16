@@ -57,6 +57,7 @@ async function findClientAppointment(
   auth: AuthContext & { pacienteId: string },
   id: string,
   lock = false,
+  includePast = false,
 ) {
   if (lock) {
     await runQuery(
@@ -82,13 +83,19 @@ async function findClientAppointment(
        left join odonto.agenda_evento_procedimentos aep
          on aep.agenda_evento_id = ae.id and aep.empresa_id = ae.empresa_id
       where ae.id = $1 and ae.empresa_id = $2 and ae.paciente_id = $3
-        and ae.tipo = 'consulta' and ae.status in ('agendado', 'confirmado','atrasado')
-        and (ae.fim_em >= now() or pr.proposta is not null)
+        and ae.tipo = 'consulta'
+        and ($4::boolean or (ae.status in ('agendado', 'confirmado','atrasado')
+          and (ae.fim_em >= now() or pr.proposta is not null)))
       group by ae.id, p.nome, p.cor_agenda,pr.proposta`,
-    [id, auth.empresaId, auth.pacienteId],
+    [id, auth.empresaId, auth.pacienteId, includePast],
   );
   if (!result.rowCount) throw notFound('Agendamento nao encontrado.');
   return result.rows[0];
+}
+
+export async function getClientAppointment(auth: AuthContext, id: string) {
+  assertPatient(auth);
+  return mapClientAppointment(await findClientAppointment(query<ClientAppointmentRow>,auth,id,false,true));
 }
 
 export async function getClientProfile(auth: AuthContext) {

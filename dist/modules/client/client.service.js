@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.getClientAppointment = getClientAppointment;
 exports.getClientProfile = getClientProfile;
 exports.listClientProcedures = listClientProcedures;
 exports.listClientAppointments = listClientAppointments;
@@ -40,7 +41,7 @@ function mapClientAppointment(row) {
         procedimentos: row.procedimentos,
     };
 }
-async function findClientAppointment(runQuery, auth, id, lock = false) {
+async function findClientAppointment(runQuery, auth, id, lock = false, includePast = false) {
     if (lock) {
         await runQuery(`select ae.* from odonto.agenda_eventos ae
         where ae.id = $1 and ae.empresa_id = $2 and ae.paciente_id = $3
@@ -61,12 +62,17 @@ async function findClientAppointment(runQuery, auth, id, lock = false) {
        left join odonto.agenda_evento_procedimentos aep
          on aep.agenda_evento_id = ae.id and aep.empresa_id = ae.empresa_id
       where ae.id = $1 and ae.empresa_id = $2 and ae.paciente_id = $3
-        and ae.tipo = 'consulta' and ae.status in ('agendado', 'confirmado','atrasado')
-        and (ae.fim_em >= now() or pr.proposta is not null)
-      group by ae.id, p.nome, p.cor_agenda,pr.proposta`, [id, auth.empresaId, auth.pacienteId]);
+        and ae.tipo = 'consulta'
+        and ($4::boolean or (ae.status in ('agendado', 'confirmado','atrasado')
+          and (ae.fim_em >= now() or pr.proposta is not null)))
+      group by ae.id, p.nome, p.cor_agenda,pr.proposta`, [id, auth.empresaId, auth.pacienteId, includePast]);
     if (!result.rowCount)
         throw (0, http_error_1.notFound)('Agendamento nao encontrado.');
     return result.rows[0];
+}
+async function getClientAppointment(auth, id) {
+    assertPatient(auth);
+    return mapClientAppointment(await findClientAppointment((pool_1.query), auth, id, false, true));
 }
 async function getClientProfile(auth) {
     if (auth.perfil !== 'paciente' || !auth.pacienteId) {

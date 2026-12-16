@@ -38,7 +38,7 @@ export async function queueAppointmentPush(
       from odonto.agenda_eventos e
       join odonto.pacientes p on p.id=e.paciente_id and p.empresa_id=e.empresa_id
       join odonto.profissionais pr on pr.id=e.profissional_id and pr.empresa_id=e.empresa_id
-      join odonto.portal_push_inscricoes s on s.empresa_id=e.empresa_id and s.perfil=$2
+      join odonto.portal_push_inscricoes s on s.perfil=$2 and (s.empresa_id=e.empresa_id or s.perfil='paciente')
        and s.usuario_id=case when $2='paciente' then p.usuario_id else pr.usuario_id end
      where e.id=$1 and coalesce($4::timestamptz,'infinity')>now()
   `, [eventId, profile, queuedMessage, expires ?? null]);
@@ -52,6 +52,8 @@ interface Delivery {
   p256dh: string;
   segredo: string;
   perfil: PushProfile;
+  empresa_id: string;
+  clinica: string;
   mensagem: string;
   tentativas: number;
   ttl: number;
@@ -73,10 +75,11 @@ export async function processPushQueue(eventId?: string, profile?: PushProfile) 
       update odonto.portal_push_fila f set tentar_em=now()+interval '2 minutes', tentativas=f.tentativas+1
         from jobs where f.id=jobs.id returning f.*
     )
-    select f.id,f.evento_id,f.inscricao_id,s.endpoint,s.p256dh,s.segredo,s.perfil,f.mensagem,f.tentativas,
+    select f.id,f.evento_id,f.inscricao_id,s.endpoint,s.p256dh,s.segredo,s.perfil,e.empresa_id,c.nome_fantasia as clinica,f.mensagem,f.tentativas,
            greatest(floor(extract(epoch from f.expira_em-now())),0)::int as ttl
       from claimed f join odonto.portal_push_inscricoes s on s.id=f.inscricao_id
-      join odonto.agenda_eventos e on e.id=f.evento_id and e.empresa_id=s.empresa_id
+      join odonto.agenda_eventos e on e.id=f.evento_id and (e.empresa_id=s.empresa_id or s.perfil='paciente')
+      join odonto.empresas c on c.id=e.empresa_id and c.ativo
       join odonto.pacientes p on p.id=e.paciente_id and p.empresa_id=e.empresa_id
       join odonto.profissionais pr on pr.id=e.profissional_id and pr.empresa_id=e.empresa_id
       join odonto.usuarios u on u.id=s.usuario_id and u.ativo
@@ -84,7 +87,7 @@ export async function processPushQueue(eventId?: string, profile?: PushProfile) 
        and ((s.perfil='paciente' and p.usuario_id=s.usuario_id and p.status='ativo')
          or (s.perfil='dentista' and pr.usuario_id=s.usuario_id and pr.status='ativo'))
        and exists (select 1 from odonto.usuario_empresas ue
-           where ue.empresa_id=s.empresa_id and ue.usuario_id=s.usuario_id
+           where ue.empresa_id=e.empresa_id and ue.usuario_id=s.usuario_id
              and ue.perfil::text=s.perfil and ue.ativo)
   `, [eventId ?? null, profile ?? null]);
   await Promise.all(deliveries.rows.map(async (delivery) => {
@@ -92,10 +95,14 @@ export async function processPushQueue(eventId?: string, profile?: PushProfile) 
       await query('delete from odonto.portal_push_inscricoes where id=$1', [delivery.inscricao_id]);
       return;
     }
-    const url = delivery.perfil === 'paciente' ? '/cliente' : '/profissional';
+    const patient = delivery.perfil === 'paciente';
+    const url = patient
+      ? '/cliente?' + new URLSearchParams({ empresaId:delivery.empresa_id, agendamentoId:delivery.evento_id })
+      : '/profissional';
     const separator = delivery.mensagem.indexOf('\n');
-    const title = separator < 0 ? 'Agenda Odonto' : delivery.mensagem.slice(0, separator);
-    const body = separator < 0 ? delivery.mensagem : delivery.mensagem.slice(separator + 1);
+    const title = patient ? delivery.clinica : separator < 0 ? 'Agenda Odonto' : delivery.mensagem.slice(0, separator);
+    const body = patient ? 'Você tem uma atualização na sua agenda. Abra o portal para consultar.'
+      : separator < 0 ? delivery.mensagem : delivery.mensagem.slice(separator + 1);
     try {
       await webPush.sendNotification(
         { endpoint: delivery.endpoint, keys: { auth: delivery.segredo, p256dh: delivery.p256dh } },

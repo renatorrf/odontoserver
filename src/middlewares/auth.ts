@@ -77,6 +77,7 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
       login: current.login,
       senhaTemporaria: current.senha_temporaria,
       pacienteId: payload.pacienteId ?? null,
+      sessionExpiresAt: payload.exp,
     };
 
     void query(`update odonto.login_sessions set last_seen_at = now()

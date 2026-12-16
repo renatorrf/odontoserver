@@ -8,4 +8,5 @@ export interface AuthContext {
   login: string;
   senhaTemporaria?: boolean;
   pacienteId?: string | null;
+  sessionExpiresAt?: number;
 }

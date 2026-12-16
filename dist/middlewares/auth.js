@@ -62,6 +62,7 @@ async function authenticate(req, _res, next) {
             login: current.login,
             senhaTemporaria: current.senha_temporaria,
             pacienteId: payload.pacienteId ?? null,
+            sessionExpiresAt: payload.exp,
         };
         void (0, pool_1.query)(`update odonto.login_sessions set last_seen_at = now()
       where jwt_id = $1 and last_seen_at < now() - interval '5 minutes'`, [payload.jti]).catch(() => undefined);
