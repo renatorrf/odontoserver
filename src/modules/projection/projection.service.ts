@@ -33,6 +33,7 @@ interface ProjectionRow {
 
 interface NotificationEventRow {
   id: string;
+  empresa_nome: string;
   inicio_em: string;
   paciente_id: string;
   paciente_nome: string;
@@ -285,6 +286,7 @@ export async function sendProjectionNotification(
         select
           ae.id,
           ae.inicio_em,
+          e.nome_fantasia as empresa_nome,
           pac.id as paciente_id,
           pac.nome as paciente_nome,
           pct.celular as paciente_celular,
@@ -292,6 +294,7 @@ export async function sendProjectionNotification(
           p.nome as profissional_nome,
           array_agg(aep.descricao order by aep.descricao) as procedimentos
         from odonto.agenda_eventos ae
+        inner join odonto.empresas e on e.id = ae.empresa_id
         inner join odonto.pacientes pac on pac.id = ae.paciente_id and pac.empresa_id = ae.empresa_id
         inner join odonto.profissionais p on p.id = ae.profissional_id and p.empresa_id = ae.empresa_id
         inner join odonto.agenda_evento_procedimentos aep on aep.agenda_evento_id = ae.id and aep.empresa_id = ae.empresa_id
@@ -300,7 +303,7 @@ export async function sendProjectionNotification(
           and ae.empresa_id = $2
           and ae.tipo = 'consulta'
           and ae.status in ('agendado', 'confirmado')
-        group by ae.id, pac.id, pac.nome, pct.celular, pct.celular_pais, p.nome
+        group by ae.id, e.nome_fantasia, pac.id, pac.nome, pct.celular, pct.celular_pais, p.nome
         limit 1
       `,
       [eventId, auth.empresaId],
@@ -330,6 +333,7 @@ export async function sendProjectionNotification(
             empresaId: auth.empresaId,
             to: phone,
             patientName: event.paciente_nome.split(' ')[0],
+            clinicName: event.empresa_nome,
             date: content.date,
             time: content.time,
             professionalName: event.profissional_nome,

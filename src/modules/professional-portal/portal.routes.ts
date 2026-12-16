@@ -2,9 +2,10 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../../utils/async-handler';
 import { eventStatusSchema } from '../schedule/schedule.schemas';
+import { teethSchema } from '../dental/dental.rules';
 import {
   clinicDate, createProfessionalAbsence, issueProfessionalCertificate, professionalAction, professionalAgenda,
-  professionalAttendance, professionalCertificates,
+  professionalAttendance, professionalCertificates, professionalProcedureOptions,
   proposalAvailability, proposeAppointmentTime, removeProfessionalAbsence,
 } from './portal.service';
 
@@ -29,10 +30,16 @@ router.get('/agenda', asyncHandler(async (req, res) => {
     visao: z.enum(['agenda', 'historico']).default('agenda') }).parse(req.query);
   res.json(await professionalAgenda(req.auth!, input.data ?? clinicDate(), input.dias, input.visao === 'historico'));
 }));
+router.get('/procedimentos', asyncHandler(async (req,res) => {
+  const { busca } = z.object({ busca:z.string().trim().max(100).default('') }).parse(req.query);
+  res.json({ procedimentos:await professionalProcedureOptions(req.auth!,busca) });
+}));
 router.patch('/agenda/:id/atendimento', asyncHandler(async (req, res) => {
   const { id } = params.parse(req.params);
-  const version = z.object({ versaoHorario }).parse(req.body).versaoHorario;
-  await professionalAttendance(req.auth!, id, version, eventStatusSchema.parse(req.body));
+  const input = z.object({ versaoHorario, procedimento:z.object({
+    catalogoProcedimentoId:z.string().uuid(), dentes:teethSchema.default([]),
+  }).optional() }).parse(req.body);
+  await professionalAttendance(req.auth!, id, input.versaoHorario, eventStatusSchema.parse(req.body), input.procedimento);
   res.status(204).end();
 }));
 router.get('/agenda/:id/atestados', asyncHandler(async (req, res) => {

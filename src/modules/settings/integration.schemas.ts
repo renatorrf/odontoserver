@@ -7,6 +7,11 @@ const optionalText = (max: number) => z.preprocess(
 
 export const whatsappIntegrationSchema = z.object({
   ativo: z.boolean().default(false),
+  usarRemetentePadrao: z.boolean().optional(),
+  clinicWhatsApp: z.string().trim().max(30).regex(/^[+\d\s()-]*$/, 'Informe um numero de WhatsApp valido.')
+    .transform(value => value.replace(/\D/g, ''))
+    .refine(value => !value || /^[1-9]\d{7,14}$/.test(value), 'Informe o WhatsApp da clinica com codigo do pais e DDD.')
+    .optional(),
   apiVersion: z.string().trim().regex(/^v\d+\.\d+$/, 'Versao da API invalida.').default('v23.0'),
   phoneNumberId: optionalText(80),
   businessAccountId: optionalText(80),

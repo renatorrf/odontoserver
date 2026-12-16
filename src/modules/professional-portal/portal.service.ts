@@ -5,7 +5,7 @@ import { badRequest, conflict, forbidden, notFound } from '../../utils/http-erro
 import { validateProfessionalSlot, listProfessionalAvailability } from '../schedule/availability.service';
 import { queueAppointmentPush } from '../portal-push/push.service';
 import { noteAppointment, pendingProposalSql } from '../schedule/appointment-history';
-import { updateEventStatusInTransaction } from '../schedule/schedule.service';
+import { defineProcedureAtStart, updateEventStatusInTransaction } from '../schedule/schedule.service';
 import { ScheduleEventStatusInput } from '../schedule/schedule.schemas';
 import { insertClinicalDocument, listClinicalDocuments } from '../patients/patient-tabs.service';
 import { assertUnpaidAppointment } from '../finance/quote-titles';
@@ -99,7 +99,8 @@ export async function professionalAgenda(auth: AuthContext, day: string, days: n
            (ae.paciente_id is not null and ae.status in ('em_atendimento','atendido','concluido')) as "podeEmitirAtestado",
            coalesce(extraction.items,'[]'::json) as extracoes,
            coalesce((select json_agg(ap.descricao order by ap.created_at)
-             from odonto.agenda_evento_procedimentos ap where ap.empresa_id=ae.empresa_id and ap.agenda_evento_id=ae.id),'[]'::json)
+             from odonto.agenda_evento_procedimentos ap where ap.empresa_id=ae.empresa_id and ap.agenda_evento_id=ae.id
+               and ap.status not in ('cancelado','suspenso')),'[]'::json)
              as procedimentos
       from odonto.agenda_eventos ae
       left join odonto.pacientes p on p.id=ae.paciente_id and p.empresa_id=ae.empresa_id
@@ -123,7 +124,16 @@ export async function professionalAgenda(auth: AuthContext, day: string, days: n
   return { profissional: professional, atendimentos: result.rows };
 }
 
-export async function professionalAttendance(auth: AuthContext, id: string, version: number, input: ScheduleEventStatusInput) {
+export async function professionalProcedureOptions(auth: AuthContext, search: string) {
+  await requireProfessional(auth);
+  const { rows } = await query(`select id,nome,extracao from odonto.catalogo_procedimentos
+    where empresa_id=$1 and ativo and (strpos(lower(nome),lower($2))>0 or strpos(lower(coalesce(codigo,'')),lower($2))>0)
+    order by nome,id limit 30`, [auth.empresaId,search]);
+  return rows;
+}
+
+export async function professionalAttendance(auth: AuthContext, id: string, version: number, input: ScheduleEventStatusInput,
+  selection?: Parameters<typeof defineProcedureAtStart>[3]) {
   if (input.status !== 'em_atendimento' && input.status !== 'atendido') throw badRequest('Situacao nao permitida no portal.');
   await transaction(async (client) => {
     const professional = await requireProfessional(auth, client);
@@ -134,6 +144,7 @@ export async function professionalAttendance(auth: AuthContext, id: string, vers
     if (input.status === 'em_atendimento' && clinicDate(new Date(event.inicio_em)) !== clinicDate()) {
       throw badRequest('Inicie o atendimento apenas na data da consulta.');
     }
+    if (input.status === 'em_atendimento') await defineProcedureAtStart(client,auth,id,selection);
     await updateEventStatusInTransaction(client, auth, id, input, 'portal_profissional');
   });
 }

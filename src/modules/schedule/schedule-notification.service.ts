@@ -12,6 +12,7 @@ type NotificationStatus = 'pendente' | 'enviada' | 'falhou';
 interface NotificationEventRow {
   id: string;
   empresa_id: string;
+  empresa_nome: string;
   paciente_id: string;
   paciente_nome: string;
   celular: string | null;
@@ -72,19 +73,20 @@ export async function sendScheduleNotification(
   createdBy: string | null = null,
 ) {
   const result = await query<NotificationEventRow>(
-    `select ae.id, ae.empresa_id, ae.paciente_id, pac.nome as paciente_nome,
+    `select ae.id, ae.empresa_id, e.nome_fantasia as empresa_nome, ae.paciente_id, pac.nome as paciente_nome,
             pct.celular, pct.celular_pais, p.nome as profissional_nome, ae.inicio_em::text,
             ae.status::text,
             ae.notificar_aplicativo, ae.notificar_whatsapp,
             coalesce(array_agg(aep.descricao order by aep.descricao)
               filter (where aep.id is not null), array[]::varchar[]) as procedimentos
        from odonto.agenda_eventos ae
+       inner join odonto.empresas e on e.id = ae.empresa_id
        inner join odonto.pacientes pac on pac.id = ae.paciente_id and pac.empresa_id = ae.empresa_id
        inner join odonto.profissionais p on p.id = ae.profissional_id and p.empresa_id = ae.empresa_id
        left join odonto.agenda_evento_procedimentos aep on aep.agenda_evento_id = ae.id and aep.empresa_id = ae.empresa_id
        left join odonto.paciente_contatos pct on pct.paciente_id = pac.id
       where ae.id = $1 and ae.tipo = 'consulta' and ae.status in ('agendado', 'confirmado')
-      group by ae.id, pac.id, pac.nome, pct.celular, pct.celular_pais, p.nome
+      group by ae.id, e.nome_fantasia, pac.id, pac.nome, pct.celular, pct.celular_pais, p.nome
       limit 1`,
     [eventId],
   );
@@ -108,6 +110,7 @@ export async function sendScheduleNotification(
         empresaId: event.empresa_id,
         to: phone,
         patientName: event.paciente_nome.split(' ')[0],
+        clinicName: event.empresa_nome,
         date: content.date,
         time: content.time,
         professionalName: event.profissional_nome,

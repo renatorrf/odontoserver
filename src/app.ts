@@ -24,6 +24,7 @@ import { clinicBilling } from './modules/platform/billing.routes';
 import { mercadoPagoWebhook } from './modules/platform/mercado-pago';
 import { whatsappWebhook, whatsappInbox } from './modules/settings/whatsapp-webhook.routes';
 import { patientContractSignatures, publicContractSignatures } from './modules/schedule/contract-signatures';
+import { clinicContactRoutes } from './modules/settings/clinic-contact.routes';
 
 export const app = express();
 
@@ -49,6 +50,7 @@ app.use('/api/plataforma', platformRoutes);
 app.use('/api/assinatura', clinicBilling);
 app.use('/api/webhooks/mercado-pago/teste', mercadoPagoWebhook);
 app.use('/api/marca', brandingRoutes);
+app.use('/contato/clinica', clinicContactRoutes);
 app.use('/api/whatsapp', authenticate, whatsappInbox);
 app.use('/api/assinatura-contrato', publicContractSignatures);
 app.use('/api/pacientes/:patientId/contratos-assinados', authenticate, requirePermission('menu.pacientes'), patientContractSignatures);

@@ -107,14 +107,6 @@ export const scheduleEventSchema = z
       context.addIssue({ code: z.ZodIssueCode.custom, path: ['profissionalId'], message: 'Selecione o profissional.' });
     }
 
-    if (value.tipo === 'consulta' && !value.procedimentos.length) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['procedimentos'],
-        message: 'Adicione ao menos um procedimento para compor o orcamento da consulta.',
-      });
-    }
-
     if (value.tipo === 'compromisso' && !value.titulo) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ['titulo'], message: 'Informe o compromisso.' });
     }

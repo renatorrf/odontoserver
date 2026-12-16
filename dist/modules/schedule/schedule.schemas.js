@@ -88,13 +88,6 @@ exports.scheduleEventSchema = zod_1.z
     if (value.tipo === 'consulta' && !value.profissionalId) {
         context.addIssue({ code: zod_1.z.ZodIssueCode.custom, path: ['profissionalId'], message: 'Selecione o profissional.' });
     }
-    if (value.tipo === 'consulta' && !value.procedimentos.length) {
-        context.addIssue({
-            code: zod_1.z.ZodIssueCode.custom,
-            path: ['procedimentos'],
-            message: 'Adicione ao menos um procedimento para compor o orcamento da consulta.',
-        });
-    }
     if (value.tipo === 'compromisso' && !value.titulo) {
         context.addIssue({ code: zod_1.z.ZodIssueCode.custom, path: ['titulo'], message: 'Informe o compromisso.' });
     }

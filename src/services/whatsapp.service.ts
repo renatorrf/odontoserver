@@ -4,6 +4,7 @@ interface AppointmentWhatsAppInput {
   empresaId: string;
   to: string;
   patientName: string;
+  clinicName: string;
   date: string;
   time: string;
   professionalName: string;
@@ -31,6 +32,13 @@ interface QuoteWhatsAppInput {
   clinicName: string;
   total: string;
   discount: string;
+}
+
+function clinicContactButton(empresaId: string, clinicWhatsApp: string) {
+  return clinicWhatsApp ? [{
+    type: 'button', sub_type: 'url', index: '0',
+    parameters: [{ type: 'text', text: empresaId }],
+  }] : [];
 }
 
 export async function sendAppointmentWhatsApp(input: AppointmentWhatsAppInput): Promise<WhatsAppResult> {
@@ -63,12 +71,14 @@ export async function sendAppointmentWhatsApp(input: AppointmentWhatsAppInput): 
                 type: 'body',
                 parameters: [
                   { type: 'text', text: input.patientName },
+                  ...(config.clinicWhatsApp ? [{ type: 'text', text: input.clinicName }] : []),
                   { type: 'text', text: input.date },
                   { type: 'text', text: input.time },
                   { type: 'text', text: input.professionalName },
-                  { type: 'text', text: input.procedures },
+                  { type: 'text', text: input.procedures.trim() || 'A definir na consulta' },
                 ],
               },
+              ...clinicContactButton(input.empresaId, config.clinicWhatsApp),
             ],
           },
         }),
@@ -121,6 +131,7 @@ export async function sendRetentionWhatsApp(input: RetentionWhatsAppInput): Prom
                   { type: 'text', text: input.offer },
                 ],
               },
+              ...clinicContactButton(input.empresaId, config.clinicWhatsApp),
             ],
           },
         }),
@@ -174,6 +185,7 @@ export async function sendQuoteWhatsApp(input: QuoteWhatsAppInput): Promise<What
                   { type: 'text', text: input.discount },
                 ],
               },
+              ...clinicContactButton(input.empresaId, config.clinicWhatsApp),
             ],
           },
         }),

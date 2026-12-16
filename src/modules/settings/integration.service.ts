@@ -28,6 +28,7 @@ export interface WhatsAppRuntimeConfig {
   retentionTemplate: string;
   quoteTemplate: string;
   languageCode: string;
+  clinicWhatsApp: string;
 }
 
 export interface SmtpRuntimeConfig {
@@ -61,7 +62,7 @@ async function findIntegrationForUpdate(client: PoolClient, empresaId: string, t
 }
 
 function whatsappFallback(): WhatsAppRuntimeConfig {
-  return { active: Boolean(env.whatsapp.phoneNumberId && env.whatsapp.accessToken), ...env.whatsapp, businessAccountId: '' };
+  return { active: Boolean(env.whatsapp.phoneNumberId && env.whatsapp.accessToken), ...env.whatsapp, businessAccountId: '', clinicWhatsApp: '' };
 }
 
 function smtpFallback(): SmtpRuntimeConfig {
@@ -73,9 +74,20 @@ export async function getWhatsAppRuntimeConfig(empresaId: string): Promise<Whats
   const row = await findIntegration(empresaId, 'whatsapp_meta');
   if (!row) return whatsappFallback();
   if (!row.ativo) return { ...whatsappFallback(), active: false, phoneNumberId: '', accessToken: '' };
+  const clinicWhatsApp = text(row.configuracao, 'clinicWhatsApp');
+  if (row.configuracao['usarRemetentePadrao'] === true) {
+    const fallback = whatsappFallback();
+    return { ...fallback, clinicWhatsApp,
+      languageCode: text(row.configuracao, 'languageCode') || fallback.languageCode,
+      appointmentTemplate: text(row.configuracao, 'appointmentTemplate') || fallback.appointmentTemplate,
+      retentionTemplate: text(row.configuracao, 'retentionTemplate') || fallback.retentionTemplate,
+      quoteTemplate: text(row.configuracao, 'quoteTemplate') || fallback.quoteTemplate,
+    };
+  }
   const secrets = decryptIntegrationSecrets<{ accessToken: string }>(row.segredos_criptografados, env.integrationEncryptionKey);
   return {
     active: true,
+    clinicWhatsApp,
     apiVersion: text(row.configuracao, 'apiVersion', 'v23.0'),
     phoneNumberId: text(row.configuracao, 'phoneNumberId'),
     businessAccountId: text(row.configuracao, 'businessAccountId'),
@@ -107,11 +119,14 @@ export async function getSmtpRuntimeConfig(empresaId: string | null): Promise<Sm
 function mapWhatsApp(row: IntegrationRow | null) {
   const fallback = whatsappFallback();
   const config = row?.configuracao ?? {};
+  const usarRemetentePadrao = config['usarRemetentePadrao'] === true;
   return {
     ativo: row ? row.ativo : fallback.active,
     configuradoEmpresa: Boolean(row),
-    herdadoPadrao: !row && fallback.active,
-    credencialConfigurada: row ? Boolean(row.segredos_criptografados) : Boolean(fallback.accessToken),
+    herdadoPadrao: (!row || usarRemetentePadrao) && fallback.active,
+    credencialConfigurada: !row || usarRemetentePadrao ? Boolean(fallback.accessToken) : Boolean(row.segredos_criptografados),
+    usarRemetentePadrao: row ? usarRemetentePadrao : fallback.active,
+    clinicWhatsApp: text(config, 'clinicWhatsApp'),
     apiVersion: text(config, 'apiVersion', fallback.apiVersion),
     phoneNumberId: text(config, 'phoneNumberId', fallback.phoneNumberId),
     businessAccountId: text(config, 'businessAccountId'),
@@ -163,10 +178,16 @@ export async function saveWhatsAppSettings(auth: AuthContext, input: WhatsAppInt
     const previous: Record<string, string> = current
       ? decryptIntegrationSecrets<Record<string, string>>(current.segredos_criptografados, env.integrationEncryptionKey) : {};
     const accessToken = input.limparAccessToken ? '' : input.accessToken ?? previous['accessToken'] ?? '';
-    if (input.ativo && (!input.phoneNumberId || !accessToken)) {
+    const usarRemetentePadrao = input.usarRemetentePadrao ?? current?.configuracao['usarRemetentePadrao'] === true;
+    const clinicWhatsApp = input.clinicWhatsApp ?? text(current?.configuracao ?? {}, 'clinicWhatsApp');
+    if (input.ativo && usarRemetentePadrao && (!whatsappFallback().active || !clinicWhatsApp)) {
+      throw badRequest('O remetente padrao precisa estar configurado no servidor e a clinica precisa ter um WhatsApp de atendimento.');
+    }
+    if (input.ativo && !usarRemetentePadrao && (!input.phoneNumberId || !accessToken)) {
       throw badRequest('Informe o ID do telefone e o token permanente para ativar o WhatsApp.');
     }
-    const config = { apiVersion: input.apiVersion, phoneNumberId: input.phoneNumberId ?? '',
+    const config = { apiVersion: input.apiVersion, phoneNumberId: usarRemetentePadrao ? '' : input.phoneNumberId ?? '',
+      usarRemetentePadrao, clinicWhatsApp,
       businessAccountId: input.businessAccountId ?? '', languageCode: input.languageCode,
       appointmentTemplate: input.appointmentTemplate ?? '', retentionTemplate: input.retentionTemplate ?? '',
       quoteTemplate: input.quoteTemplate ?? '' };

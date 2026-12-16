@@ -4,6 +4,12 @@ exports.sendAppointmentWhatsApp = sendAppointmentWhatsApp;
 exports.sendRetentionWhatsApp = sendRetentionWhatsApp;
 exports.sendQuoteWhatsApp = sendQuoteWhatsApp;
 const integration_service_1 = require("../modules/settings/integration.service");
+function clinicContactButton(empresaId, clinicWhatsApp) {
+    return clinicWhatsApp ? [{
+            type: 'button', sub_type: 'url', index: '0',
+            parameters: [{ type: 'text', text: empresaId }],
+        }] : [];
+}
 async function sendAppointmentWhatsApp(input) {
     const config = await (0, integration_service_1.getWhatsAppRuntimeConfig)(input.empresaId);
     if (!config.active || !config.phoneNumberId || !config.accessToken || !config.appointmentTemplate) {
@@ -31,12 +37,14 @@ async function sendAppointmentWhatsApp(input) {
                             type: 'body',
                             parameters: [
                                 { type: 'text', text: input.patientName },
+                                ...(config.clinicWhatsApp ? [{ type: 'text', text: input.clinicName }] : []),
                                 { type: 'text', text: input.date },
                                 { type: 'text', text: input.time },
                                 { type: 'text', text: input.professionalName },
-                                { type: 'text', text: input.procedures },
+                                { type: 'text', text: input.procedures.trim() || 'A definir na consulta' },
                             ],
                         },
+                        ...clinicContactButton(input.empresaId, config.clinicWhatsApp),
                     ],
                 },
             }),
@@ -85,6 +93,7 @@ async function sendRetentionWhatsApp(input) {
                                 { type: 'text', text: input.offer },
                             ],
                         },
+                        ...clinicContactButton(input.empresaId, config.clinicWhatsApp),
                     ],
                 },
             }),
@@ -134,6 +143,7 @@ async function sendQuoteWhatsApp(input) {
                                 { type: 'text', text: input.discount },
                             ],
                         },
+                        ...clinicContactButton(input.empresaId, config.clinicWhatsApp),
                     ],
                 },
             }),

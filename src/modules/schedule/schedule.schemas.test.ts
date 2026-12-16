@@ -38,6 +38,13 @@ test('requires an existing patient or a pre-registration for consultations', () 
   assert.equal(result.success, false);
 });
 
+test('aceita consulta sem procedimento com horario reservado', () => {
+  const { procedimentos, ...period } = validEvent;
+  const input = { ...period, pacienteId: '33333333-3333-4333-8333-333333333333' };
+  assert.deepEqual(scheduleEventSchema.parse(input).procedimentos, []);
+  assert.equal(scheduleEventSchema.safeParse({ ...input, fimEm: input.inicioEm }).success, false);
+});
+
 test('rejects a pre-registration with invalid WhatsApp', () => {
   const result = scheduleEventSchema.safeParse({
     ...validEvent,

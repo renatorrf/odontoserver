@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.defineProcedureAtStart = defineProcedureAtStart;
 exports.listEvents = listEvents;
 exports.getEvent = getEvent;
 exports.createEvent = createEvent;
@@ -140,6 +141,35 @@ async function syncConsultationQuote(client, auth, eventId, input, patientName, 
     await (0, schedule_dental_sync_1.syncQuoteFromSchedule)(client, auth, eventId, quoteId, input.pacienteId ?? null, input.procedimentos);
     await (0, quote_titles_1.syncUnpaidQuoteTitle)(client, auth, quoteId, input.inicioEm.slice(0, 10), 'agenda');
     return quoteId;
+}
+async function defineProcedureAtStart(client, auth, id, selection) {
+    const existing = await client.query(`select 1 from odonto.agenda_evento_procedimentos
+    where empresa_id=$1 and agenda_evento_id=$2 and status not in ('cancelado','suspenso')`, [auth.empresaId, id]);
+    if (existing.rowCount) {
+        if (selection)
+            throw (0, http_error_1.conflict)('A consulta ja tem procedimento. Atualize sua agenda.');
+        return;
+    }
+    if (!selection)
+        throw (0, http_error_1.badRequest)('Selecione o procedimento antes de iniciar o atendimento.');
+    const { rows: [procedure] } = await client.query(`select forma_cobranca
+    from odonto.catalogo_procedimentos where id=$1 and empresa_id=$2 and ativo for share`, [selection.catalogoProcedimentoId, auth.empresaId]);
+    if (!procedure)
+        throw (0, http_error_1.notFound)('Procedimento ativo nao encontrado.');
+    const { rows: [event] } = await client.query(`select a.paciente_id,a.profissional_id,a.inicio_em,a.observacoes_procedimentos,a.orcamento_id,p.nome,c.celular
+    from odonto.agenda_eventos a join odonto.pacientes p on p.id=a.paciente_id and p.empresa_id=a.empresa_id
+    left join odonto.paciente_contatos c on c.paciente_id=p.id
+    where a.id=$1 and a.empresa_id=$2 and a.tipo='consulta'`, [id, auth.empresaId]);
+    if (!event)
+        throw (0, http_error_1.notFound)('Consulta com paciente nao encontrada.');
+    if (event.orcamento_id)
+        await (0, quote_titles_1.assertQuoteCompositionEditable)(client, auth, event.orcamento_id);
+    const procedimentos = [{ ...selection, quantidade: procedure.forma_cobranca === 'POR_DENTE' ? selection.dentes.length : 1 }];
+    await replaceProcedures(client, auth, id, procedimentos);
+    await syncConsultationQuote(client, auth, id, {
+        pacienteId: event.paciente_id, profissionalId: event.profissional_id,
+        inicioEm: event.inicio_em.toISOString(), observacoesProcedimentos: event.observacoes_procedimentos, procedimentos,
+    }, event.nome, event.celular ?? '');
 }
 async function createPendingOrthodonticReturnAlert(client, auth, sourceEventId) {
     await client.query(`insert into odonto.alertas_retorno (
@@ -522,7 +552,8 @@ async function createEvent(auth, input) {
             ]);
             await replaceProcedures(client, auth, result.rows[0].id, eventInput.procedimentos);
             if (eventInput.tipo === 'consulta') {
-                await syncConsultationQuote(client, auth, result.rows[0].id, eventInput, patientName, patientWhatsapp);
+                if (eventInput.procedimentos.length)
+                    await syncConsultationQuote(client, auth, result.rows[0].id, eventInput, patientName, patientWhatsapp);
                 if (eventInput.alertaRetornoId) {
                     const linked = await client.query(`update odonto.alertas_retorno
             set status='agendado',agenda_evento_id=$4,updated_by=$5
@@ -608,7 +639,8 @@ async function updateEvent(auth, id, input) {
                 if (professionalChanged) {
                     await (0, appointment_history_1.noteAppointment)(client, auth, id, 'A clinica alterou o profissional do atendimento.');
                 }
-                await syncConsultationQuote(client, auth, id, eventInput, patientName, patientWhatsapp);
+                if (quoteId || eventInput.procedimentos.length)
+                    await syncConsultationQuote(client, auth, id, eventInput, patientName, patientWhatsapp);
                 if (quoteId) {
                     const after = await (0, quote_titles_1.readQuoteComposition)(client, auth, quoteId);
                     if (JSON.stringify(before) !== JSON.stringify(after)) {
@@ -723,6 +755,14 @@ async function updateEventStatusInTransaction(client, auth, id, input, channel) 
     const allowed = schedule_status_1.scheduleStatusTransitions[current] ?? [];
     if (!allowed.includes(input.status)) {
         throw (0, http_error_1.conflict)(`Transicao de ${current} para ${input.status} nao permitida.`);
+    }
+    if (input.status === 'em_atendimento') {
+        const pending = await client.query(`select 1 from odonto.agenda_eventos a
+        where a.id=$1 and a.empresa_id=$2 and a.tipo='consulta'
+          and not exists (select 1 from odonto.agenda_evento_procedimentos p where p.agenda_evento_id=a.id
+            and p.empresa_id=a.empresa_id and p.status not in ('cancelado','suspenso'))`, [id, auth.empresaId]);
+        if (pending.rowCount)
+            throw (0, http_error_1.conflict)('O profissional precisa definir o procedimento no portal antes de iniciar a consulta.');
     }
     if (input.status === 'cancelado' || input.status === 'faltou') {
         await (0, quote_titles_1.assertNoQuoteReceipts)(client, auth, currentResult.rows[0].orcamento_id);

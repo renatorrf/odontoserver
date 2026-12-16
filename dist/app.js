@@ -30,6 +30,7 @@ const billing_routes_1 = require("./modules/platform/billing.routes");
 const mercado_pago_1 = require("./modules/platform/mercado-pago");
 const whatsapp_webhook_routes_1 = require("./modules/settings/whatsapp-webhook.routes");
 const contract_signatures_1 = require("./modules/schedule/contract-signatures");
+const clinic_contact_routes_1 = require("./modules/settings/clinic-contact.routes");
 exports.app = (0, express_1.default)();
 exports.app.use((0, cors_1.default)({
     origin: env_1.env.corsOrigin,
@@ -48,6 +49,7 @@ exports.app.use('/api/plataforma', platform_routes_1.platformRoutes);
 exports.app.use('/api/assinatura', billing_routes_1.clinicBilling);
 exports.app.use('/api/webhooks/mercado-pago/teste', mercado_pago_1.mercadoPagoWebhook);
 exports.app.use('/api/marca', platform_routes_1.brandingRoutes);
+exports.app.use('/contato/clinica', clinic_contact_routes_1.clinicContactRoutes);
 exports.app.use('/api/whatsapp', auth_1.authenticate, whatsapp_webhook_routes_1.whatsappInbox);
 exports.app.use('/api/assinatura-contrato', contract_signatures_1.publicContractSignatures);
 exports.app.use('/api/pacientes/:patientId/contratos-assinados', auth_1.authenticate, (0, permissions_1.requirePermission)('menu.pacientes'), contract_signatures_1.patientContractSignatures);
