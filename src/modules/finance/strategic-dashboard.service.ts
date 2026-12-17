@@ -1,3 +1,4 @@
+import { billableTitleSql } from './billable-quote';
 import { installationCountSql, installationSalesSql } from './installation-count';
 import { query } from '../../database/pool';
 import { AuthContext } from '../../types/public';
@@ -171,7 +172,8 @@ async function loadBillingBreakdown(auth: AuthContext, input: ReportQuery) {
              from odonto.paciente_financeiro_pagamentos pg
             where pg.empresa_id=fl.empresa_id and pg.lancamento_id=fl.id and pg.estornado_em is null
          ) pay on true
-        where fl.empresa_id=$1 and fl.vencimento between $2::date and $3::date and fl.status<>'cancelado'`,
+        where fl.empresa_id=$1 and fl.vencimento between $2::date and $3::date and fl.status<>'cancelado'
+          and ${billableTitleSql}`,
       [auth.empresaId, input.inicio, input.fim],
     ),
     query<{ forma: string; valor: string }>(
@@ -180,7 +182,7 @@ async function loadBillingBreakdown(auth: AuthContext, input: ReportQuery) {
          join odonto.paciente_financeiro_lancamentos fl
            on fl.id=pg.lancamento_id and fl.empresa_id=pg.empresa_id
         where pg.empresa_id=$1 and fl.vencimento between $2::date and $3::date
-          and fl.status<>'cancelado' and pg.estornado_em is null
+          and fl.status<>'cancelado' and pg.estornado_em is null and ${billableTitleSql}
         group by pg.forma_pagamento order by sum(pg.valor) desc`,
       [auth.empresaId, input.inicio, input.fim],
     ),
@@ -200,7 +202,7 @@ async function loadBillingBreakdown(auth: AuthContext, input: ReportQuery) {
             order by pg.pago_em desc limit 1
          ) last_payment on true
         where fl.empresa_id=$1 and fl.vencimento between $2::date and $3::date and fl.status<>'cancelado'
-          and greatest(fl.valor-coalesce(pay.recebido,0),0)>0
+          and ${billableTitleSql} and greatest(fl.valor-coalesce(pay.recebido,0),0)>0
         group by coalesce(last_payment.forma,'nao_definida') order by sum(greatest(fl.valor-coalesce(pay.recebido,0),0)) desc`,
       [auth.empresaId, input.inicio, input.fim],
     ),
@@ -215,7 +217,7 @@ async function loadBillingBreakdown(auth: AuthContext, input: ReportQuery) {
             where pg.empresa_id=fl.empresa_id and pg.lancamento_id=fl.id and pg.estornado_em is null
          ) pay on true
         where fl.empresa_id=$1 and fl.vencimento between $2::date and $3::date and fl.status<>'cancelado'
-          and exists (
+          and ${billableTitleSql} and exists (
             select 1 from odonto.orcamento_itens oi
             left join odonto.catalogo_procedimentos cp on cp.id=oi.catalogo_procedimento_id
             where oi.orcamento_id=fl.orcamento_id

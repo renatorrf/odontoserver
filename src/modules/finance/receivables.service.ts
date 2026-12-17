@@ -1,3 +1,4 @@
+import { billableQuoteSql } from './billable-quote';
 import { query, transaction } from '../../database/pool';
 import { defaultReceiptBank } from './bank-routing';
 import { AuthContext } from '../../types/public';
@@ -63,7 +64,7 @@ const baseSql = `
       from odonto.orcamentos o
       left join odonto.orcamento_itens oi on oi.orcamento_id = o.id
      where o.empresa_id = $1 and o.paciente_id is not null
-       and o.status not in ('cancelado', 'expirado', 'nao_aprovado', 'recusado')
+       and ${billableQuoteSql}
      group by o.id
   ), payments as (
     select fl.orcamento_id, sum(pg.valor) filter (where pg.estornado_em is null) as valor_pago,

@@ -1,3 +1,4 @@
+import { billableTitleSql } from './billable-quote';
 import { query } from '../../database/pool';
 import { AuthContext } from '../../types/public';
 
@@ -23,7 +24,7 @@ export async function getDailyCash(auth: AuthContext, date: string) {
         from odonto.paciente_financeiro_lancamentos fl
         join odonto.pacientes p on p.id = fl.paciente_id and p.empresa_id = fl.empresa_id
        where fl.empresa_id = $1 and (fl.created_at at time zone 'America/Sao_Paulo')::date = $2::date
-         and fl.status <> 'cancelado'
+         and fl.status <> 'cancelado' and ${billableTitleSql}
       union all
       select pg.id, 'recebimento', 'entrada', pg.pago_em,
              fl.descricao, p.nome, pg.valor, pg.forma_pagamento::text, b.nome, pg.referencia

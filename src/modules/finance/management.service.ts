@@ -1,4 +1,5 @@
 import { PoolClient } from 'pg';
+import { procedureRevenueSql } from './billable-quote';
 import { getProcedureMargin } from './procedure-margin';
 import { query, transaction } from '../../database/pool';
 import { AuthContext } from '../../types/public';
@@ -658,7 +659,7 @@ export async function getSimplifiedDre(auth: AuthContext, input: ReportQuery) {
     query<{ receita: string; comissoes: string; procedimentos: string }>(
       `
         select
-          coalesce(sum(coalesce(pr.valor, 0)), 0)::text as receita,
+          ${procedureRevenueSql}::text as receita,
           coalesce(sum(
             case
               when fl.id is not null then fl.valor_comissao
@@ -731,7 +732,7 @@ export async function getOperationalResults(auth: AuthContext, input: ReportQuer
           p.id as profissional_id, p.nome as profissional_nome, p.cor_agenda as profissional_cor, p.chave_pix,
           count(pr.id)::text as procedimentos,
           count(distinct pr.paciente_id)::text as pacientes,
-          coalesce(sum(pr.valor), 0)::text as receita,
+          ${procedureRevenueSql}::text as receita,
           coalesce(sum(coalesce(cp.duracao_minutos, 30)), 0)::text as horas,
           coalesce(sum(
             case
@@ -756,7 +757,7 @@ export async function getOperationalResults(auth: AuthContext, input: ReportQuer
         ) pc on true
         where p.empresa_id = $1 and p.status = 'ativo'
         group by p.id
-        order by sum(coalesce(pr.valor, 0)) desc, p.nome
+        order by ${procedureRevenueSql} desc, p.nome
       `,
       [auth.empresaId, input.inicio, input.fim],
     ),
@@ -769,11 +770,11 @@ export async function getOperationalResults(auth: AuthContext, input: ReportQuer
     }>(
       `
         select pac.id as paciente_id, pac.nome as paciente_nome, count(pr.id)::text as procedimentos,
-               sum(coalesce(pr.valor, 0))::text as receita, max(pr.data_procedimento)::text as ultima_visita
+               ${procedureRevenueSql}::text as receita, max(pr.data_procedimento)::text as ultima_visita
           from odonto.procedimentos_realizados pr
           inner join odonto.pacientes pac on pac.id = pr.paciente_id and pac.empresa_id = pr.empresa_id
          where pr.empresa_id = $1 and pr.data_procedimento between $2::date and $3::date
-         group by pac.id order by sum(coalesce(pr.valor, 0)) desc, pac.nome limit 10
+         group by pac.id order by ${procedureRevenueSql} desc, pac.nome limit 10
       `,
       [auth.empresaId, input.inicio, input.fim],
     ),

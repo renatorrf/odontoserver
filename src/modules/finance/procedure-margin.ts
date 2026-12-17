@@ -1,3 +1,4 @@
+import { billableTitleSql, procedureRevenueSql } from './billable-quote';
 import { query } from '../../database/pool';
 import { ReportQuery } from './management.schemas';
 
@@ -22,7 +23,7 @@ export const procedureMarginSql = `
     select date_trunc('month', pr.data_procedimento)::date as mes,
            coalesce(cp.id::text, 'descricao:' || lower(pr.descricao)) as chave,
            max(coalesce(cp.nome, pr.descricao)) as nome, count(*) as quantidade,
-           sum(coalesce(pr.valor, 0)) as producao,
+           ${procedureRevenueSql} as producao,
            sum(coalesce(cp.custo_variavel, 0) + coalesce(fl.valor_comissao,
              case c.tipo when 'porcentagem' then round(coalesce(pr.valor, 0) * c.percentual_geral / 100, 2)
                          when 'valor_fixo' then c.valor_fixo end, 0)) as custos
@@ -41,7 +42,7 @@ export const procedureMarginSql = `
   ), movements as (
     select fl.orcamento_id, fl.created_at as quando, fl.valor as faturado, 0::numeric as recebido
       from odonto.paciente_financeiro_lancamentos fl
-     where fl.empresa_id = $1 and fl.status <> 'cancelado'
+     where fl.empresa_id = $1 and fl.status <> 'cancelado' and ${billableTitleSql}
     union all
     select fl.orcamento_id, v.quando, 0, v.valor
       from odonto.paciente_financeiro_pagamentos pg

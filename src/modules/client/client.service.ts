@@ -98,6 +98,43 @@ export async function getClientAppointment(auth: AuthContext, id: string) {
   return mapClientAppointment(await findClientAppointment(query<ClientAppointmentRow>,auth,id,false,true));
 }
 
+export async function getClientFinance(auth: AuthContext) {
+  assertPatient(auth);
+  const result = await query(`
+    with titles as (
+      select f.id, f.orcamento_id, f.numero_parcela, f.total_parcelas, f.vencimento, f.valor
+      from odonto.paciente_financeiro_lancamentos f
+      left join odonto.orcamentos o on o.empresa_id=f.empresa_id and o.id=f.orcamento_id
+      where f.empresa_id=$1 and f.paciente_id=$2 and f.status <> 'cancelado'
+        and (f.orcamento_id is null or (o.paciente_id=$2 and o.status <> 'aguardando_aprovacao'))
+      union all
+      -- Orçamentos aprovados ainda sem título financeiro materializado.
+      select null, o.id, 1, 1, coalesce(o.validade,o.created_at::date),
+        greatest(sum(i.valor_total-i.desconto_valor) filter(where not i.cortesia)-o.desconto_valor,0)
+      from odonto.orcamentos o
+      join odonto.orcamento_itens i on i.orcamento_id=o.id
+      where o.empresa_id=$1 and o.paciente_id=$2 and o.status in ('aprovado','em_execucao','concluido')
+        and not exists (select 1 from odonto.paciente_financeiro_lancamentos f
+                        where f.empresa_id=$1 and f.orcamento_id=o.id)
+      group by o.id
+    )
+    select upper(left(coalesce(t.orcamento_id,t.id)::text,8)) as numero,
+      t.numero_parcela as parcela,t.total_parcelas as total,t.vencimento::date::text as vencimento,
+      t.valor::text as valor, greatest(t.valor-coalesce(p.liquidado,0),0)::text as saldo,
+      coalesce(p.pagamentos,'[]'::jsonb) as pagamentos
+    from titles t
+    left join lateral (
+      select sum(pg.valor+pg.desconto-pg.acrescimo) filter(where pg.estornado_em is null) as liquidado,
+        jsonb_agg(jsonb_build_object('id',pg.id,'data',pg.pago_em::date::text,'valor',pg.valor::text,
+          'forma',pg.forma_pagamento,'cartao',pg.parcelas_cartao,'estornado',pg.estornado_em is not null)
+          order by pg.pago_em desc) as pagamentos
+      from odonto.paciente_financeiro_pagamentos pg where pg.empresa_id=$1 and pg.lancamento_id=t.id
+    ) p on true
+    where t.valor>0 order by t.vencimento,t.numero_parcela
+  `, [auth.empresaId,auth.pacienteId]);
+  return { empresaId:auth.empresaId, pacienteId:auth.pacienteId, titulos:result.rows };
+}
+
 export async function getClientProfile(auth: AuthContext) {
   if (auth.perfil !== 'paciente' || !auth.pacienteId) {
     throw forbidden();

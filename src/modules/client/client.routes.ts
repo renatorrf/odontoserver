@@ -7,6 +7,7 @@ import {
   confirmClientAppointment,
   getClientAppointment,
   getClientProfile,
+  getClientFinance,
   listClientAppointmentAvailability,
   listClientAppointments,
   listClientNotifications,
@@ -16,6 +17,10 @@ import {
 } from './client.service';
 
 const router = Router();
+
+router.get('/financeiro', asyncHandler(async (req,res) => {
+  res.set('Cache-Control','private, no-store').json(await getClientFinance(req.auth!));
+}));
 
 router.get('/clinicas', asyncHandler(async (req,res) => {
   res.set('Cache-Control','no-store').json({ clinicas:await listPatientClinics(req.auth!) });
