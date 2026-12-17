@@ -5,6 +5,7 @@ exports.startAppointmentReminderWorker = startAppointmentReminderWorker;
 const pool_1 = require("../../database/pool");
 const schedule_notification_service_1 = require("./schedule-notification.service");
 const push_service_1 = require("../portal-push/push.service");
+const pending_attendance_worker_1 = require("./pending-attendance.worker");
 let running = false;
 async function processUpcomingAppointmentReminders() {
     if (running)
@@ -61,6 +62,7 @@ async function processUpcomingAppointmentReminders() {
 }
 function startAppointmentReminderWorker() {
     const tick = () => {
+        void (0, pending_attendance_worker_1.dispatchPendingAttendanceAlerts)().catch(error => console.error('pending attendance push failed', error));
         void processUpcomingAppointmentReminders()
             .catch((error) => console.error('appointment reminder failed', error))
             .finally(() => (0, push_service_1.processPushQueue)().catch(() => console.error('portal push queue failed')));

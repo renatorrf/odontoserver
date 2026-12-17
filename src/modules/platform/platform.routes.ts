@@ -159,7 +159,7 @@ brandingRoutes.get('/clinicas/:slug/:portal.webmanifest', asyncHandler(async (re
   const icon=(size:number,key:'icone'|'icone192')=>{
     const value=brand.identidade?.[key];
     const branded=typeof value==='string' && sizeOf(value).every(n=>n===size) && sizeOf(value).length===2;
-    return {src:branded ? `./icone/${size}.png` : `${site}/icons/icon-${size}x${size}.png`,
+    return {src:branded ? `./icone/${size}.png` : `${site}/icons/odonto-${size}.png`,
       sizes:`${size}x${size}`,type:'image/png',purpose:'any'};
   };
   res.set('Cache-Control','no-store').type('application/manifest+json').send(JSON.stringify({

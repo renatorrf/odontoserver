@@ -31,6 +31,7 @@ const mercado_pago_1 = require("./modules/platform/mercado-pago");
 const whatsapp_webhook_routes_1 = require("./modules/settings/whatsapp-webhook.routes");
 const contract_signatures_1 = require("./modules/schedule/contract-signatures");
 const clinic_contact_routes_1 = require("./modules/settings/clinic-contact.routes");
+const pending_attendance_job_routes_1 = require("./modules/schedule/pending-attendance-job.routes");
 exports.app = (0, express_1.default)();
 exports.app.use((0, cors_1.default)({
     origin: env_1.env.corsOrigin,
@@ -45,6 +46,7 @@ exports.app.get('/health', (_req, res) => {
     });
 });
 exports.app.use('/api/auth', auth_routes_1.default);
+exports.app.use('/api/jobs', pending_attendance_job_routes_1.pendingAttendanceJobRoutes);
 exports.app.use('/api/plataforma', platform_routes_1.platformRoutes);
 exports.app.use('/api/assinatura', billing_routes_1.clinicBilling);
 exports.app.use('/api/webhooks/mercado-pago/teste', mercado_pago_1.mercadoPagoWebhook);

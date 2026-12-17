@@ -25,6 +25,7 @@ import { mercadoPagoWebhook } from './modules/platform/mercado-pago';
 import { whatsappWebhook, whatsappInbox } from './modules/settings/whatsapp-webhook.routes';
 import { patientContractSignatures, publicContractSignatures } from './modules/schedule/contract-signatures';
 import { clinicContactRoutes } from './modules/settings/clinic-contact.routes';
+import { pendingAttendanceJobRoutes } from './modules/schedule/pending-attendance-job.routes';
 
 export const app = express();
 
@@ -46,6 +47,7 @@ app.get('/health', (_req, res) => {
 });
 
 app.use('/api/auth', authRoutes);
+app.use('/api/jobs', pendingAttendanceJobRoutes);
 app.use('/api/plataforma', platformRoutes);
 app.use('/api/assinatura', clinicBilling);
 app.use('/api/webhooks/mercado-pago/teste', mercadoPagoWebhook);

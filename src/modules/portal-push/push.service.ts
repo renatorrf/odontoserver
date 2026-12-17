@@ -2,8 +2,10 @@ import { PoolClient } from 'pg';
 import { z } from 'zod';
 import { query } from '../../database/pool';
 import { isPushEndpoint, readVapidConfig, VapidDetails } from './push-config';
+import { pendingAttendanceSql } from '../schedule/pending-attendance';
 
 type PushProfile = 'dentista' | 'paciente';
+type PushKind = 'agenda' | 'pendencia';
 type Subscription = { endpoint: string; keys: { p256dh: string; auth: string } };
 const webPush: {
   sendNotification(subscription: Subscription, payload: string, options: {
@@ -57,9 +59,10 @@ interface Delivery {
   mensagem: string;
   tentativas: number;
   ttl: number;
+  tipo: PushKind;
 }
 
-export async function processPushQueue(eventId?: string, profile?: PushProfile) {
+export async function processPushQueue(eventId?: string, profile?: PushProfile, kind?: PushKind) {
   const vapidDetails = readVapidConfig(process.env);
   if (!vapidDetails) return;
   if (!eventId) await query(`delete from odonto.portal_push_fila where expira_em <= now() or tentativas >= 5`);
@@ -70,26 +73,28 @@ export async function processPushQueue(eventId?: string, profile?: PushProfile) 
        where f.tentar_em<=now() and f.expira_em>now() and f.tentativas<5
          and ($1::uuid is null or f.evento_id=$1)
          and ($2::text is null or sub.perfil=$2)
+         and ($3::text is null or f.tipo=$3)
        order by f.tentar_em,f.id limit 12 for update of f skip locked
     ), claimed as (
       update odonto.portal_push_fila f set tentar_em=now()+interval '2 minutes', tentativas=f.tentativas+1
         from jobs where f.id=jobs.id returning f.*
     )
-    select f.id,f.evento_id,f.inscricao_id,s.endpoint,s.p256dh,s.segredo,s.perfil,e.empresa_id,c.nome_fantasia as clinica,f.mensagem,f.tentativas,
+    select f.id,f.evento_id,f.inscricao_id,s.endpoint,s.p256dh,s.segredo,s.perfil,ae.empresa_id,c.nome_fantasia as clinica,f.mensagem,f.tentativas,f.tipo,
            greatest(floor(extract(epoch from f.expira_em-now())),0)::int as ttl
       from claimed f join odonto.portal_push_inscricoes s on s.id=f.inscricao_id
-      join odonto.agenda_eventos e on e.id=f.evento_id and (e.empresa_id=s.empresa_id or s.perfil='paciente')
-      join odonto.empresas c on c.id=e.empresa_id and c.ativo
-      join odonto.pacientes p on p.id=e.paciente_id and p.empresa_id=e.empresa_id
-      join odonto.profissionais pr on pr.id=e.profissional_id and pr.empresa_id=e.empresa_id
+      join odonto.agenda_eventos ae on ae.id=f.evento_id and (ae.empresa_id=s.empresa_id or s.perfil='paciente')
+      join odonto.empresas c on c.id=ae.empresa_id and c.ativo
+      join odonto.pacientes p on p.id=ae.paciente_id and p.empresa_id=ae.empresa_id
+      join odonto.profissionais pr on pr.id=ae.profissional_id and pr.empresa_id=ae.empresa_id
       join odonto.usuarios u on u.id=s.usuario_id and u.ativo
-     where f.versao_horario=e.versao_horario and e.status not in ('cancelado','faltou','atendido','concluido')
+     where f.versao_horario=ae.versao_horario and ae.status not in ('cancelado','faltou','atendido','concluido')
+       and (f.tipo<>'pendencia' or (${pendingAttendanceSql}))
        and ((s.perfil='paciente' and p.usuario_id=s.usuario_id and p.status='ativo')
          or (s.perfil='dentista' and pr.usuario_id=s.usuario_id and pr.status='ativo'))
        and exists (select 1 from odonto.usuario_empresas ue
-           where ue.empresa_id=e.empresa_id and ue.usuario_id=s.usuario_id
+           where ue.empresa_id=ae.empresa_id and ue.usuario_id=s.usuario_id
              and ue.perfil::text=s.perfil and ue.ativo)
-  `, [eventId ?? null, profile ?? null]);
+  `, [eventId ?? null, profile ?? null, kind ?? null]);
   await Promise.all(deliveries.rows.map(async (delivery) => {
     if (!isPushEndpoint(delivery.endpoint)) {
       await query('delete from odonto.portal_push_inscricoes where id=$1', [delivery.inscricao_id]);
@@ -98,7 +103,9 @@ export async function processPushQueue(eventId?: string, profile?: PushProfile) 
     const patient = delivery.perfil === 'paciente';
     const url = patient
       ? '/cliente?' + new URLSearchParams({ empresaId:delivery.empresa_id, agendamentoId:delivery.evento_id })
-      : '/profissional';
+      : delivery.tipo === 'pendencia'
+        ? '/profissional?' + new URLSearchParams({ empresaId:delivery.empresa_id, agendamentoId:delivery.evento_id })
+        : '/profissional';
     const separator = delivery.mensagem.indexOf('\n');
     const title = patient ? delivery.clinica : separator < 0 ? 'Agenda Odonto' : delivery.mensagem.slice(0, separator);
     const body = patient ? 'Você tem uma atualização na sua agenda. Abra o portal para consultar.'
@@ -107,7 +114,7 @@ export async function processPushQueue(eventId?: string, profile?: PushProfile) 
       await webPush.sendNotification(
         { endpoint: delivery.endpoint, keys: { auth: delivery.segredo, p256dh: delivery.p256dh } },
         JSON.stringify({ notification: {
-          title, body, icon: '/icons/icon-192x192.png', tag: `odonto-${delivery.evento_id}`,
+          title, body, icon: '/icons/odonto-192.png', tag: `odonto-${delivery.evento_id}`,
           data: { onActionClick: { default: { operation: 'navigateLastFocusedOrOpen', url } } },
         } }),
         { vapidDetails, TTL: delivery.ttl, timeout: 5_000, topic: delivery.evento_id.replace(/-/g, '') },

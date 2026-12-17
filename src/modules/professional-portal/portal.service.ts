@@ -88,7 +88,7 @@ async function activePatientAccount(db: Db, auth: AuthContext, patientId: string
 
 const certificateStatuses = ['em_atendimento', 'atendido', 'concluido'];
 
-export async function professionalAgenda(auth: AuthContext, day: string, days: number, view: 'agenda'|'historico'|'pendentes' = 'agenda') {
+export async function professionalAgenda(auth: AuthContext, day: string, days: number, view: 'agenda'|'historico'|'pendentes' = 'agenda', appointmentId?: string) {
   const professional = await requireProfessional(auth);
   const [result,count] = await Promise.all([query(`
     select ae.id,ae.inicio_em as "inicioEm",ae.fim_em as "fimEm",ae.status::text,
@@ -116,6 +116,7 @@ export async function professionalAgenda(auth: AuthContext, day: string, days: n
           and ap.extracao and ap.status not in ('cancelado','suspenso')
       ) extraction on true
       where ae.empresa_id=$1 and ae.profissional_id=$2
+        and ($6::uuid is null or ae.id=$6)
         and (case when $5::text='pendentes' then (${pendingAttendanceSql}) else
           (ae.tipo='consulta' or ae.ausencia_profissional)
           and (($5='historico' and ae.status in ('atendido','concluido'))
@@ -124,7 +125,7 @@ export async function professionalAgenda(auth: AuthContext, day: string, days: n
           and ae.fim_em > ($3::date::timestamp at time zone 'America/Sao_Paulo') end)
       order by case when $5='pendentes' then (ae.status='em_atendimento') end desc,
         case when $5='historico' then ae.inicio_em end desc,ae.inicio_em,ae.id limit 300`,
-    [auth.empresaId,professional.id,day,days,view]),
+    [auth.empresaId,professional.id,day,days,view,appointmentId ?? null]),
     query<{ total:number }>(`select count(*)::int as total from odonto.agenda_eventos ae
       where ae.empresa_id=$1 and ae.profissional_id=$2 and ${pendingAttendanceSql}`, [auth.empresaId,professional.id]),
   ]);
