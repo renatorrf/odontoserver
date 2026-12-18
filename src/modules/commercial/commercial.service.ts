@@ -1,3 +1,4 @@
+import { clinicDisplayNameSql } from '../platform/clinic-display-name';
 import { query, transaction } from '../../database/pool';
 import { sendRetentionWhatsApp } from '../../services/whatsapp.service';
 import { AuthContext } from '../../types/public';
@@ -257,7 +258,7 @@ export async function sendRetentionContact(
   const patientResult = await query<ContactPatientRow>(
     `
       select pac.id as paciente_id, pac.nome as paciente_nome, pct.celular, pct.celular_pais,
-             e.nome_fantasia as empresa_nome, cp.nome as procedimento_nome
+             ${clinicDisplayNameSql} as empresa_nome, cp.nome as procedimento_nome
         from odonto.pacientes pac
         inner join odonto.empresas e on e.id = pac.empresa_id
         left join odonto.paciente_contatos pct on pct.paciente_id = pac.id

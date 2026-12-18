@@ -1,3 +1,4 @@
+import { clinicDisplayNameSql } from '../platform/clinic-display-name';
 import { query, transaction } from '../../database/pool';
 import { sendAppointmentWhatsApp } from '../../services/whatsapp.service';
 import { processPushQueue, queueAppointmentPush } from '../portal-push/push.service';
@@ -73,7 +74,7 @@ export async function sendScheduleNotification(
   createdBy: string | null = null,
 ) {
   const result = await query<NotificationEventRow>(
-    `select ae.id, ae.empresa_id, e.nome_fantasia as empresa_nome, ae.paciente_id, pac.nome as paciente_nome,
+    `select ae.id, ae.empresa_id, ${clinicDisplayNameSql} as empresa_nome, ae.paciente_id, pac.nome as paciente_nome,
             pct.celular, pct.celular_pais, p.nome as profissional_nome, ae.inicio_em::text,
             ae.status::text,
             ae.notificar_aplicativo, ae.notificar_whatsapp,
@@ -86,7 +87,7 @@ export async function sendScheduleNotification(
        left join odonto.agenda_evento_procedimentos aep on aep.agenda_evento_id = ae.id and aep.empresa_id = ae.empresa_id
        left join odonto.paciente_contatos pct on pct.paciente_id = pac.id
       where ae.id = $1 and ae.tipo = 'consulta' and ae.status in ('agendado', 'confirmado')
-      group by ae.id, e.nome_fantasia, pac.id, pac.nome, pct.celular, pct.celular_pais, p.nome
+      group by ae.id, e.id, pac.id, pac.nome, pct.celular, pct.celular_pais, p.nome
       limit 1`,
     [eventId],
   );

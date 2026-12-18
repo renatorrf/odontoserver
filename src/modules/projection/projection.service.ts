@@ -1,3 +1,4 @@
+import { clinicDisplayNameSql } from '../platform/clinic-display-name';
 import { query, transaction } from '../../database/pool';
 import { AuthContext } from '../../types/public';
 import { notFound } from '../../utils/http-error';
@@ -286,7 +287,7 @@ export async function sendProjectionNotification(
         select
           ae.id,
           ae.inicio_em,
-          e.nome_fantasia as empresa_nome,
+          ${clinicDisplayNameSql} as empresa_nome,
           pac.id as paciente_id,
           pac.nome as paciente_nome,
           pct.celular as paciente_celular,
@@ -303,7 +304,7 @@ export async function sendProjectionNotification(
           and ae.empresa_id = $2
           and ae.tipo = 'consulta'
           and ae.status in ('agendado', 'confirmado')
-        group by ae.id, e.nome_fantasia, pac.id, pac.nome, pct.celular, pct.celular_pais, p.nome
+        group by ae.id, e.id, pac.id, pac.nome, pct.celular, pct.celular_pais, p.nome
         limit 1
       `,
       [eventId, auth.empresaId],

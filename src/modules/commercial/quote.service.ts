@@ -1,3 +1,4 @@
+import { clinicDisplayNameSql } from '../platform/clinic-display-name';
 import { PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { dentalQuantity, sameTeeth, Tooth } from '../dental/dental.rules';
@@ -473,7 +474,7 @@ export async function updateQuoteStatus(auth: AuthContext, quoteId: string, inpu
 export async function sendQuote(auth: AuthContext, quoteId: string, input: QuoteSendInput) {
   const destinationResult = await query<QuoteDestinationRow>(
     `
-      select o.id, o.paciente_id, o.nome_contato, o.whatsapp, e.nome_fantasia as empresa_nome,
+      select o.id, o.paciente_id, o.nome_contato, o.whatsapp, ${clinicDisplayNameSql} as empresa_nome,
              o.desconto_valor::text, coalesce(sum(oi.valor_total), 0)::text as subtotal,
              greatest(coalesce(sum(oi.valor_total), 0)
                - coalesce(sum(oi.valor_total) filter (where oi.cortesia), 0)
@@ -484,7 +485,7 @@ export async function sendQuote(auth: AuthContext, quoteId: string, input: Quote
         inner join odonto.empresas e on e.id = o.empresa_id
         left join odonto.orcamento_itens oi on oi.orcamento_id = o.id
        where o.id = $1 and o.empresa_id = $2
-       group by o.id, e.nome_fantasia
+       group by o.id, e.id
        limit 1
     `,
     [quoteId, auth.empresaId],

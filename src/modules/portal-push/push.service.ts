@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { query } from '../../database/pool';
 import { isPushEndpoint, readVapidConfig, VapidDetails } from './push-config';
 import { pendingAttendanceSql } from '../schedule/pending-attendance';
+import { clinicDisplayNameSql } from '../platform/clinic-display-name';
 
 type PushProfile = 'dentista' | 'paciente';
 type PushKind = 'agenda' | 'pendencia';
@@ -79,11 +80,11 @@ export async function processPushQueue(eventId?: string, profile?: PushProfile, 
       update odonto.portal_push_fila f set tentar_em=now()+interval '2 minutes', tentativas=f.tentativas+1
         from jobs where f.id=jobs.id returning f.*
     )
-    select f.id,f.evento_id,f.inscricao_id,s.endpoint,s.p256dh,s.segredo,s.perfil,ae.empresa_id,c.nome_fantasia as clinica,f.mensagem,f.tentativas,f.tipo,
+    select f.id,f.evento_id,f.inscricao_id,s.endpoint,s.p256dh,s.segredo,s.perfil,ae.empresa_id,${clinicDisplayNameSql} as clinica,f.mensagem,f.tentativas,f.tipo,
            greatest(floor(extract(epoch from f.expira_em-now())),0)::int as ttl
       from claimed f join odonto.portal_push_inscricoes s on s.id=f.inscricao_id
       join odonto.agenda_eventos ae on ae.id=f.evento_id and (ae.empresa_id=s.empresa_id or s.perfil='paciente')
-      join odonto.empresas c on c.id=ae.empresa_id and c.ativo
+      join odonto.empresas e on e.id=ae.empresa_id and e.ativo
       join odonto.pacientes p on p.id=ae.paciente_id and p.empresa_id=ae.empresa_id
       join odonto.profissionais pr on pr.id=ae.profissional_id and pr.empresa_id=ae.empresa_id
       join odonto.usuarios u on u.id=s.usuario_id and u.ativo
@@ -107,14 +108,15 @@ export async function processPushQueue(eventId?: string, profile?: PushProfile, 
         ? '/profissional?' + new URLSearchParams({ empresaId:delivery.empresa_id, agendamentoId:delivery.evento_id })
         : '/profissional';
     const separator = delivery.mensagem.indexOf('\n');
-    const title = patient ? delivery.clinica : separator < 0 ? 'Agenda Odonto' : delivery.mensagem.slice(0, separator);
+    const title = patient || separator < 0 ? delivery.clinica
+      : `${delivery.clinica} · ${delivery.mensagem.slice(0, separator)}`;
     const body = patient ? 'Você tem uma atualização na sua agenda. Abra o portal para consultar.'
       : separator < 0 ? delivery.mensagem : delivery.mensagem.slice(separator + 1);
     try {
       await webPush.sendNotification(
         { endpoint: delivery.endpoint, keys: { auth: delivery.segredo, p256dh: delivery.p256dh } },
         JSON.stringify({ notification: {
-          title, body, icon: '/icons/odonto-192.png', tag: `odonto-${delivery.evento_id}`,
+          title, body, lang: 'pt-BR', icon: '/icons/odonto-192.png', tag: `odonto-${delivery.evento_id}`,
           data: { onActionClick: { default: { operation: 'navigateLastFocusedOrOpen', url } } },
         } }),
         { vapidDetails, TTL: delivery.ttl, timeout: 5_000, topic: delivery.evento_id.replace(/-/g, '') },
